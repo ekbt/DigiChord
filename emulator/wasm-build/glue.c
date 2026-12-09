@@ -29,3 +29,6 @@ __attribute__((export_name("pad_note"))) int w_pad_note(int root, int type, int 
 __attribute__((export_name("type_from_rows"))) int w_type(int mask) { return (int)chord_type_from_rows((uint8_t)mask); }
 __attribute__((export_name("name"))) char *w_name(int root, int type) { chord_t c = {(uint8_t)root, (chord_type_t)type}; chord_name(c, s_name, sizeof s_name); return s_name; }
 __attribute__((export_name("block_frames"))) int w_block(void) { return AUDIO_BLOCK_FRAMES; }
+__attribute__((export_name("set_sound"))) void w_set_sound(int i) { synth_set_sound(i); }
+__attribute__((export_name("sound_count"))) int w_sound_count(void) { return synth_sound_count(); }
+__attribute__((export_name("sound_name"))) const char *w_sound_name(int i) { return synth_sound_name(i); }

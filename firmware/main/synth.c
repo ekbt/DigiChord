@@ -1,5 +1,6 @@
 #include "synth.h"
 #include "config.h"
+#include "sounds.h"
 #include <math.h>
 #include <stdbool.h>
 #include <string.h>
@@ -15,41 +16,72 @@ typedef struct {
     bool  active;
     bool  attacking;
     int   note;
-    float phase;   // position in the wavetable
-    float inc;     // wavetable steps per sample
-    float env;     // current loudness 0..1
+    float phase;    // position in the wavetable
+    float phase2;   // second, detuned oscillator
+    float inc;      // wavetable steps per sample
+    float env;      // loudness 0..1
+    float tone;     // 1 = bright, falls towards 0 = mellow
 } voice_t;
 
-static float   s_wave[WT_SIZE + 1];   // +1 so interpolation never wraps
+static float   s_bright[WT_SIZE + 1];   // +1 so interpolation never wraps
+static float   s_mellow[WT_SIZE + 1];
 static voice_t s_voices[MAX_VOICES];
 static float   s_mix[AUDIO_BLOCK_FRAMES];
 static float   s_sample_rate;
-static float   s_decay_mul;
-static float   s_attack_step;
+static int     s_sound;
 
-void synth_init(float sample_rate)
+// derived from the current sound
+static float s_decay_mul, s_attack_step, s_tone_mul, s_detune, s_gain;
+static float s_vib_step, s_vib_depth, s_lfo;
+
+static void build_table(float *table, const float *harmonics)
 {
-    s_sample_rate = sample_rate;
-
-    // Sine plus a few harmonics: a soft, harp-like tone
-    const float harmonics[] = {1.0f, 0.5f, 0.3f, 0.15f, 0.08f};
-    const int num_harmonics = sizeof(harmonics) / sizeof(harmonics[0]);
     float peak = 0.0f;
     for (int i = 0; i < WT_SIZE; i++) {
         float x = 2.0f * (float)M_PI * (float)i / WT_SIZE;
         float v = 0.0f;
-        for (int h = 0; h < num_harmonics; h++) v += harmonics[h] * sinf((h + 1) * x);
-        s_wave[i] = v;
+        for (int h = 0; h < SOUND_HARMONICS; h++) {
+            if (harmonics[h] != 0.0f) v += harmonics[h] * sinf((h + 1) * x);
+        }
+        table[i] = v;
         if (fabsf(v) > peak) peak = fabsf(v);
     }
-    for (int i = 0; i < WT_SIZE; i++) s_wave[i] /= peak;
-    s_wave[WT_SIZE] = s_wave[0];
+    if (peak > 0.0f) {
+        for (int i = 0; i < WT_SIZE; i++) table[i] /= peak;
+    }
+    table[WT_SIZE] = table[0];
+}
 
-    // Exponential decay that reaches -60 dB after DECAY_SEC
-    s_decay_mul = expf(logf(0.001f) / (DECAY_SEC * sample_rate));
-    s_attack_step = 1.0f / (ATTACK_MS * 0.001f * sample_rate);
+void synth_set_sound(int index)
+{
+    if (index < 0 || index >= SOUND_PRESET_COUNT) index = 0;
+    s_sound = index;
+    const sound_preset_t *p = &SOUND_PRESETS[index];
+    build_table(s_bright, p->bright);
+    build_table(s_mellow, p->mellow);
+    float sr = s_sample_rate;
+    s_decay_mul   = expf(logf(0.001f) / (p->decay_sec * sr));            // -60 dB after decay_sec
+    s_attack_step = 1.0f / (fmaxf(p->attack_ms, 0.1f) * 0.001f * sr);
+    s_tone_mul    = expf(-1.0f / (fmaxf(p->tone_sec, 0.01f) * sr));
+    s_detune      = powf(2.0f, p->detune_cents / 1200.0f);
+    s_gain        = p->gain;
+    s_vib_step    = 2.0f * (float)M_PI * p->vibrato_hz * AUDIO_BLOCK_FRAMES / sr;
+    s_vib_depth   = p->vibrato_cents / 1200.0f * 0.693147f;               // cents -> ln ratio
+}
 
+int synth_get_sound(void) { return s_sound; }
+int synth_sound_count(void) { return SOUND_PRESET_COUNT; }
+const char *synth_sound_name(int index)
+{
+    return (index >= 0 && index < SOUND_PRESET_COUNT) ? SOUND_PRESETS[index].name : "?";
+}
+
+void synth_init(float sample_rate)
+{
+    s_sample_rate = sample_rate;
+    s_lfo = 0.0f;
     memset(s_voices, 0, sizeof(s_voices));
+    synth_set_sound(DEFAULT_SOUND);
 }
 
 static float midi_to_hz(int note)
@@ -83,13 +115,21 @@ void synth_note_on(int note)
     voice_t *v = &s_voices[idx];
     if (!v->active) {
         v->phase = 0.0f;
+        v->phase2 = 0.0f;
         v->env = 0.0f;
     }
-    // A re-struck or stolen voice fades up from where it is: no click
     v->note = note;
     v->inc = midi_to_hz(note) * WT_SIZE / s_sample_rate;
+    v->tone = 1.0f;
     v->attacking = true;
     v->active = true;
+}
+
+static inline float lookup(const float *t, float ph)
+{
+    int   p    = (int)ph;
+    float frac = ph - (float)p;
+    return t[p] + frac * (t[p + 1] - t[p]);
 }
 
 void synth_render(int16_t *out, int frames)
@@ -97,18 +137,34 @@ void synth_render(int16_t *out, int frames)
     if (frames > AUDIO_BLOCK_FRAMES) frames = AUDIO_BLOCK_FRAMES;
     memset(s_mix, 0, sizeof(float) * frames);
 
+    // vibrato: one pitch factor per block is smooth enough at these rates
+    float vib = 1.0f;
+    if (s_vib_depth > 0.0f) {
+        vib = expf(s_vib_depth * sinf(s_lfo));
+        s_lfo += s_vib_step;
+        if (s_lfo > 2.0f * (float)M_PI) s_lfo -= 2.0f * (float)M_PI;
+    }
+    const bool two_osc = s_detune != 1.0f;
+
     for (int i = 0; i < MAX_VOICES; i++) {
         voice_t *v = &s_voices[i];
         if (!v->active) continue;
+        const float inc  = v->inc * vib;
+        const float inc2 = inc * s_detune;
 
         for (int f = 0; f < frames; f++) {
-            int   p    = (int)v->phase;
-            float frac = v->phase - (float)p;
-            float s    = s_wave[p] + frac * (s_wave[p + 1] - s_wave[p]);
-            s_mix[f] += s * v->env;
-
-            v->phase += v->inc;
+            float b = lookup(s_bright, v->phase), m = lookup(s_mellow, v->phase);
+            float s = m + v->tone * (b - m);
+            v->phase += inc;
             if (v->phase >= WT_SIZE) v->phase -= WT_SIZE;
+            if (two_osc) {
+                float b2 = lookup(s_bright, v->phase2), m2 = lookup(s_mellow, v->phase2);
+                s = 0.5f * (s + m2 + v->tone * (b2 - m2));
+                v->phase2 += inc2;
+                if (v->phase2 >= WT_SIZE) v->phase2 -= WT_SIZE;
+            }
+            s_mix[f] += s * v->env;
+            v->tone *= s_tone_mul;
 
             if (v->attacking) {
                 v->env += s_attack_step;
@@ -120,9 +176,10 @@ void synth_render(int16_t *out, int frames)
         }
     }
 
+    const float g = VOICE_GAIN * s_gain;
     for (int f = 0; f < frames; f++) {
         // tanh = gentle limiter, so big strums never clip harshly
-        float y = tanhf(s_mix[f] * VOICE_GAIN) * MASTER_VOLUME;
+        float y = tanhf(s_mix[f] * g) * MASTER_VOLUME;
         int16_t s = (int16_t)(y * 32767.0f);
         out[2 * f]     = s;   // left
         out[2 * f + 1] = s;   // right

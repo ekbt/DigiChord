@@ -4,6 +4,8 @@
 
 #include "chord_buttons.h"
 #include "config.h"
+#include "audio_out.h"
+#include "synth.h"
 #include "driver/gpio.h"
 #include "esp_log.h"
 #include "esp_rom_sys.h"
@@ -60,6 +62,16 @@ void chord_buttons_init(void)
         };
         ESP_ERROR_CHECK(gpio_config(&row_cfg));
     }
+
+    // Sound button (BOOT button on the DevKit): pressed = low
+    gpio_config_t snd_cfg = {
+        .pin_bit_mask = 1ULL << PIN_SOUND_BUTTON,
+        .mode = GPIO_MODE_INPUT,
+        .pull_up_en = GPIO_PULLUP_ENABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE,
+    };
+    ESP_ERROR_CHECK(gpio_config(&snd_cfg));
 }
 
 // Returns a bit per row that is pressed in column `c`
@@ -85,7 +97,21 @@ void chord_buttons_task(void *arg)
     TickType_t delay_ticks = pdMS_TO_TICKS(BUTTON_SCAN_MS);
     if (delay_ticks == 0) delay_ticks = 1;
 
+    int sound = DEFAULT_SOUND;
+    int snd_last = 1, snd_count = 0, snd_stable = 1;
+
     while (1) {
+        // Sound button: debounced, one step per press
+        int lvl = gpio_get_level(PIN_SOUND_BUTTON);
+        if (lvl != snd_last) { snd_last = lvl; snd_count = 0; }
+        else if (snd_count < DEBOUNCE_SCANS && ++snd_count == DEBOUNCE_SCANS && lvl != snd_stable) {
+            snd_stable = lvl;
+            if (lvl == 0) {
+                sound = (sound + 1) % synth_sound_count();
+                audio_request_sound(sound);
+            }
+        }
+
         for (int c = 0; c < MATRIX_COLS; c++) {
             uint8_t raw = scan_column(c);
 

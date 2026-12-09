@@ -10,11 +10,31 @@ Don't want to build it in real life? Play the DigiChord in your browser:
 
 1. **[Download DigiChord-emulator.html](https://raw.githubusercontent.com/ekbt/DigiChord/main/emulator/DigiChord-emulator.html)**. On the page, right-click and choose "Save as", or use the download button on the [file page](emulator/DigiChord-emulator.html).
 2. Open the file in Chrome, Edge, Firefox or Safari. It works offline, with nothing to install.
-3. Tap **Power**. Hold chord buttons with one hand and swipe the gold strips with the other.
+3. Tap **Power**, pick a sound (Harp, Piano, Guitar, Keytar, Music Box, Organ, Strings), then hold chord buttons with one hand and swipe the gold strips with the other.
 
 It runs the **same chord and sound code as the real firmware**, compiled to WebAssembly, so it sounds like the real one. On iPhone, turn off silent mode to hear it.
 
 > Tip: turn on GitHub Pages for this repo (Settings > Pages > Deploy from branch `main`) and the emulator also works as a website at `https://ekbt.github.io/DigiChord/emulator/DigiChord-emulator.html`.
+
+## Sounds
+
+DigiChord has 7 instrument sounds: **Harp, Piano, Guitar, Keytar, Music Box, Organ and Strings**. The real one and the online emulator use the same sound file, so they sound the same.
+
+- **Real DigiChord:** press the **BOOT** button on the ESP32 board to step to the next sound. No extra wiring is needed. Set the power-on sound with `DEFAULT_SOUND` in `firmware/main/config.h`.
+- **Online emulator:** tap a sound under the display. Your choice is remembered.
+- **Make your own:** open `firmware/main/sounds.c`. Each sound is a few numbers:
+
+| Setting | What it does |
+|---|---|
+| `bright` / `mellow` | Loudness of harmonics 1 to 8 when the note is struck, and as it rings out. More harmonics sound brighter; odd harmonics only sound hollow. |
+| `attack_ms` | Fade-in time. 1 to 3 sounds plucked; 100 or more sounds soft, like a pad. |
+| `decay_sec` | How long a note rings. |
+| `tone_sec` | How fast the tone goes from bright to mellow. Short sounds like a guitar; long sounds like an organ. |
+| `detune_cents` | Two slightly detuned oscillators for a thick, chorus-like sound. 0 turns it off. |
+| `vibrato_hz` / `vibrato_cents` | Pitch wobble speed and depth. |
+| `gain` | Volume of this sound. |
+
+Copy one sound block, change the numbers, and give it a new `name`. It shows up on the BOOT button cycle automatically. If you also want the new sound in the emulator, rebuild it (see the end of this README).
 
 ## Credits
 
@@ -90,8 +110,11 @@ The emulator's chord and synth engine is `firmware/main/chords.c` + `synth.c`, c
 ```
 clang --target=wasm32 -O2 -ffreestanding -nostdlib -Iemulator/wasm-build/shim -Ifirmware/main \
   -Wl,--no-entry -Wl,--allow-undefined -Wl,--strip-all -o omnichord.wasm \
-  emulator/wasm-build/glue.c firmware/main/chords.c firmware/main/synth.c
+  emulator/wasm-build/glue.c firmware/main/chords.c firmware/main/synth.c firmware/main/sounds.c
+python3 emulator/wasm-build/build.py omnichord.wasm
 ```
+
+`engine.js` holds a JavaScript copy of the engine, used only in browsers that block WebAssembly. If you change `sounds.c`, copy the same numbers into the `SOUNDS` list there too.
 
 ## License
 

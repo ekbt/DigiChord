@@ -43,6 +43,9 @@ button:focus-visible{outline:3px solid var(--led);outline-offset:2px}
 .readout b{font-size:clamp(28px,8vw,40px);line-height:1.05;color:var(--led);text-shadow:0 0 14px #ff5a2a66}
 .readout span{font-size:14px;color:#b9b4a8;white-space:nowrap}
 .readout .eng{text-align:right;font-size:13px}
+.sounds{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0 0}
+.sounds button{min-height:40px;padding:0 14px;border-radius:20px;border:1px solid var(--edge);background:var(--well);font-weight:600;font-size:15px;cursor:pointer}
+.sounds button[aria-pressed=true]{background:#121315;color:var(--led);border-color:var(--led);box-shadow:0 0 10px #ff5a2a55}
 .inst{display:grid;grid-template-columns:minmax(0,1.9fr) minmax(0,1fr);gap:12px;margin:12px 0;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
 .keys{background:var(--well);border:1px solid var(--edge);border-radius:12px;padding:8px;display:grid;grid-template-columns:30px repeat(3,minmax(0,1fr));gap:5px;align-content:start}
 .keys .hd{font-size:13px;color:var(--mute);text-align:center;font-weight:600}
@@ -65,6 +68,7 @@ button:focus-visible{outline:3px solid var(--led);outline-offset:2px}
 </style>
 <main class="wrap">
   <div class="readout"><b id="chord">C</b><span class="eng" id="eng">Engine loading</span><span id="tones">Notes: C E G</span><span class="eng" id="snd">Sound off</span></div>
+  <div class="sounds" id="sounds" role="group" aria-label="Instrument sound"></div>
   <div class="inst" id="inst">
     <div class="keys" id="keys"></div>
     <div class="plate" id="plate"><small class="hi">high</small><small class="lo">low</small></div>
@@ -93,7 +97,7 @@ button:focus-visible{outline:3px solid var(--led);outline-offset:2px}
   <div><h2>Tested here</h2><ul>
     <li>The real <code>chords.c</code> and <code>synth.c</code> from the firmware, compiled to WebAssembly</li>
     <li>All 84 chords, button combos and the 12-strip note layout</li>
-    <li>The sound: wavetable, 16 voices, 2 s ring-out, limiter</li>
+    <li>The sound engine and all 7 instrument sounds from <code>sounds.c</code></li>
     <li>"Last chord pressed stays selected" button rule (same logic, rewritten for the browser)</li>
   </ul></div>
   <div><h2>Needs the real parts</h2><ul>
@@ -106,11 +110,12 @@ button:focus-visible{outline:3px solid var(--led);outline-offset:2px}
 <p class="wrap note">On iPhone, turn off silent mode to hear sound. DigiChord by EK_Electronics (ekbt), based on <a href="https://github.com/sydneyyangg/Omnichord-ESP32">Omnichord-ESP32</a> by sydneyyangg.</p>
 
 <script>
-const MATH = {sinf: Math.sin, logf: Math.log, expf: Math.exp, powf: Math.pow, tanhf: Math.tanh};
+const MATH = {sinf: Math.sin, logf: Math.log, expf: Math.exp, powf: Math.pow, tanhf: Math.tanh, fmaxf: Math.max};
 
-// The firmware's chords.c + synth.c, compiled to WebAssembly
+// The firmware's chords.c + synth.c + sounds.c, compiled to WebAssembly
 function wrapWasm(inst) {
   const e = inst.exports, n = e.block_frames() * 2;
+  const str = p => { const b = new Uint8Array(e.memory.buffer); let s = ''; for (let i = p; b[i]; i++) s += String.fromCharCode(b[i]); return s; };
   return {
     kind: 'wasm',
     init: sr => e.init(sr),
@@ -118,73 +123,119 @@ function wrapWasm(inst) {
     render: () => new Int16Array(e.memory.buffer, e.render(), n),
     padNote: (r, t, p) => e.pad_note(r, t, p),
     typeFromRows: m => e.type_from_rows(m),
-    name: (r, t) => {
-      const b = new Uint8Array(e.memory.buffer); let s = '';
-      for (let i = e.name(r, t); b[i]; i++) s += String.fromCharCode(b[i]);
-      return s;
-    }
+    name: (r, t) => str(e.name(r, t)),
+    setSound: i => e.set_sound(i),
+    soundCount: () => e.sound_count(),
+    soundName: i => str(e.sound_name(i))
   };
 }
 
-// Line-by-line JS copy of chords.c + synth.c, used only if WebAssembly is blocked
+// JS copy of chords.c + synth.c + sounds.c, used only if WebAssembly is blocked.
+// It uses 32-bit float rounding (Math.fround) so it sounds the same as the ESP32.
 function makeJsEngine() {
-  const WT = 256, VG = 0.25, MAXV = 16, DECAY = 2.0, ATT = 2.0, MV = 0.8, LOW = 50, BF = 128;
+  const f = Math.fround;
+  const WT = 256, VG = 0.25, MAXV = 16, MV = 0.8, LOW = 50, BF = 128, DEFAULT_SOUND = 0;
   const IV = [[0,4,7],[0,3,7],[0,4,7,10],[0,3,6],[0,4,7,11],[0,3,7,10],[0,4,8]];
   const COMBO = [0,0,1,3,2,4,5,6];
   const NN = ['C','Db','D','Eb','E','F','F#','G','Ab','A','Bb','B'], SUF = ['','m','7','dim','maj7','m7','aug'];
-  const wave = new Float32Array(WT + 1), mix = new Float32Array(BF), out = new Int16Array(BF * 2);
-  let voices = [], dm = 1, as = 1, sr = 44100;
-  function init(rate) {
-    sr = rate; const h = [1, .5, .3, .15, .08]; let pk = 0;
+  // keep in sync with firmware/main/sounds.c
+  const SOUNDS = [
+    ['Harp',      [1,.5,.3,.15,.08,0,0,0],      [1,.25,.1,.03,0,0,0,0],      2,   2,   .6,   0,  0,   0,  1],
+    ['Piano',     [1,.7,.45,.3,.2,.12,.08,.05], [1,.3,.1,.04,0,0,0,0],       1.5, 3.5, .35,  3,  0,   0,  .9],
+    ['Guitar',    [1,.8,.6,.45,.35,.25,.18,.12],[1,.35,.12,.05,0,0,0,0],     1,   1.6, .18,  0,  0,   0,  .85],
+    ['Keytar',    [1,.5,.33,.25,.2,.17,.14,.12],[1,.45,.28,.18,.12,.08,.05,.03], 8, 4,  2,    12, 5.5, 12, .7],
+    ['Music Box', [1,0,.45,0,.3,0,0,.15],       [1,0,.1,0,.03,0,0,0],        1,   1.2, .3,   0,  0,   0,  .9],
+    ['Organ',     [1,.8,.6,0,.4,0,0,.3],        [1,.8,.6,0,.4,0,0,.3],       15,  6,   10,   0,  6,   6,  .65],
+    ['Strings',   [1,.55,.38,.28,.2,.15,.11,.08],[1,.4,.2,.1,.05,.02,0,0],   180, 5,   3,    9,  5,   8,  .7]
+  ].map(a => ({name: a[0], bright: a[1].map(f), mellow: a[2].map(f), attack_ms: f(a[3]), decay_sec: f(a[4]),
+               tone_sec: f(a[5]), detune_cents: f(a[6]), vibrato_hz: f(a[7]), vibrato_cents: f(a[8]), gain: f(a[9])}));
+  const PI = f(Math.PI);
+  const bright = new Float32Array(WT + 1), mellow = new Float32Array(WT + 1), mix = new Float32Array(BF), out = new Int16Array(BF * 2);
+  let voices = [], sr = 44100, sound = 0, dm = 1, as = 1, tm = 1, det = 1, gain = 1, vstep = 0, vdepth = 0, lfo = 0;
+
+  function table(t, h) {
+    let pk = 0;
     for (let i = 0; i < WT; i++) {
-      const x = 2 * Math.PI * i / WT; let v = 0;
-      h.forEach((a, k) => v += a * Math.sin((k + 1) * x));
-      wave[i] = v; pk = Math.max(pk, Math.abs(v));
+      const x = f(f(f(2 * PI) * i) / WT); let v = 0;
+      for (let k = 0; k < 8; k++) if (h[k] !== 0) v = f(v + f(h[k] * f(Math.sin(f((k + 1) * x)))));
+      t[i] = v; if (Math.abs(v) > pk) pk = Math.abs(v);
     }
-    for (let i = 0; i < WT; i++) wave[i] /= pk;
-    wave[WT] = wave[0];
-    dm = Math.fround(Math.exp(Math.fround(Math.fround(Math.log(0.001)) / Math.fround(DECAY * rate)))); as = Math.fround(1 / Math.fround(Math.fround(ATT * Math.fround(0.001)) * rate));
-    voices = Array.from({length: MAXV}, () => ({active: false, att: false, note: 0, ph: 0, inc: 0, env: 0}));
+    if (pk > 0) for (let i = 0; i < WT; i++) t[i] = f(t[i] / pk);
+    t[WT] = t[0];
+  }
+  function setSound(i) {
+    if (i < 0 || i >= SOUNDS.length) i = 0;
+    sound = i; const p = SOUNDS[i];
+    table(bright, p.bright); table(mellow, p.mellow);
+    dm = f(Math.exp(f(f(Math.log(f(0.001))) / f(p.decay_sec * sr))));
+    as = f(1 / f(f(f(Math.max(p.attack_ms, f(0.1))) * f(0.001)) * sr));
+    tm = f(Math.exp(f(f(-1) / f(f(Math.max(p.tone_sec, f(0.01))) * sr))));
+    det = f(Math.pow(2, f(p.detune_cents / 1200)));
+    gain = p.gain;
+    vstep = f(f(f(f(2 * PI) * p.vibrato_hz) * BF) / sr);
+    vdepth = f(f(f(p.vibrato_cents / 1200) * f(0.693147)));
+  }
+  function init(rate) {
+    sr = f(rate); lfo = 0;
+    voices = Array.from({length: MAXV}, () => ({active: false, att: false, note: 0, ph: 0, ph2: 0, inc: 0, env: 0, tone: 0}));
+    setSound(DEFAULT_SOUND);
   }
   function noteOn(n) {
     if (n < 0 || n > 127) return;
     let v = voices.find(x => x.active && x.note === n) || voices.find(x => !x.active);
     if (!v) v = voices.reduce((a, b) => b.env < a.env ? b : a);
-    if (!v.active) { v.ph = 0; v.env = 0; }
-    v.note = n; v.inc = Math.fround(Math.fround(Math.fround(440 * Math.fround(Math.pow(2, Math.fround((n - 69) / 12)))) * WT) / sr); v.att = true; v.active = true;
+    if (!v.active) { v.ph = 0; v.ph2 = 0; v.env = 0; }
+    v.note = n;
+    v.inc = f(f(f(440 * f(Math.pow(2, f(f(n - 69) / 12)))) * WT) / sr);
+    v.tone = 1; v.att = true; v.active = true;
   }
+  const look = (t, ph) => { const p = ph | 0, fr = f(ph - p); return f(t[p] + f(fr * f(t[p + 1] - t[p]))); };
   function render() {
     mix.fill(0);
+    let vib = 1;
+    if (vdepth > 0) {
+      vib = f(Math.exp(f(vdepth * f(Math.sin(lfo)))));
+      lfo = f(lfo + vstep); if (lfo > f(2 * PI)) lfo = f(lfo - f(2 * PI));
+    }
+    const two = det !== 1;
     for (const v of voices) {
       if (!v.active) continue;
-      for (let f = 0; f < BF; f++) {
-        const p = v.ph | 0, fr = v.ph - p;
-        mix[f] += (wave[p] + fr * (wave[p + 1] - wave[p])) * v.env;
-        v.ph = Math.fround(v.ph + v.inc); if (v.ph >= WT) v.ph = Math.fround(v.ph - WT);
-        if (v.att) { v.env = Math.fround(v.env + as); if (v.env >= 1) { v.env = 1; v.att = false; } }
-        else { v.env = Math.fround(v.env * dm); if (v.env < 0.0005) { v.active = false; break; } }
+      const inc = f(v.inc * vib), inc2 = f(inc * det);
+      for (let k = 0; k < BF; k++) {
+        const b = look(bright, v.ph), m = look(mellow, v.ph);
+        let s = f(m + f(v.tone * f(b - m)));
+        v.ph = f(v.ph + inc); if (v.ph >= WT) v.ph = f(v.ph - WT);
+        if (two) {
+          const b2 = look(bright, v.ph2), m2 = look(mellow, v.ph2);
+          s = f(f(0.5) * f(f(s + m2) + f(v.tone * f(b2 - m2))));
+          v.ph2 = f(v.ph2 + inc2); if (v.ph2 >= WT) v.ph2 = f(v.ph2 - WT);
+        }
+        mix[k] = f(mix[k] + f(s * v.env));
+        v.tone = f(v.tone * tm);
+        if (v.att) { v.env = f(v.env + as); if (v.env >= 1) { v.env = 1; v.att = false; } }
+        else { v.env = f(v.env * dm); if (v.env < f(0.0005)) { v.active = false; break; } }
       }
     }
-    for (let f = 0; f < BF; f++) {
-      const s = Math.trunc(Math.tanh(mix[f] * VG) * MV * 32767);
-      out[2 * f] = s; out[2 * f + 1] = s;
+    const g = f(VG * gain);
+    for (let k = 0; k < BF; k++) {
+      const s = Math.trunc(f(f(f(Math.tanh(f(mix[k] * g))) * f(MV)) * 32767));
+      out[2 * k] = s; out[2 * k + 1] = s;
     }
     return out;
   }
   function padNote(r, t, pad) {
     let found = -1;
-    for (let n = LOW; n <= 127; n++) {
-      if (IV[t].includes(((n - r) % 12 + 12) % 12) && ++found === pad) return n;
-    }
+    for (let n = LOW; n <= 127; n++) if (IV[t].includes(((n - r) % 12 + 12) % 12) && ++found === pad) return n;
     return -1;
   }
-  return {kind: 'js', init, noteOn, render, padNote, typeFromRows: m => COMBO[m & 7], name: (r, t) => NN[r] + SUF[t]};
+  return {kind: 'js', init, noteOn, render, padNote, typeFromRows: m => COMBO[m & 7], name: (r, t) => NN[r] + SUF[t],
+          setSound, soundCount: () => SOUNDS.length, soundName: i => (SOUNDS[i] || {name: '?'}).name};
 }
 
 </script>
 <script>
 {
-const WASM_B64 = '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';
+const WASM_B64 = 'AGFzbQEAAAABNwpgAn19AX1gAX0BfWADf39/AX9gBH9/f38Bf2ABfQBgAX8AYAABf2ABfwF/YAJ/fwF/YAJ/fwACRQYDZW52BWZtYXhmAAADZW52BGxvZ2YAAQNlbnYEZXhwZgABA2VudgRwb3dmAAADZW52BHNpbmYAAQNlbnYFdGFuaGYAAQMXFgIDBAUGAgcIBgUGBwcIAgUJBgcEBQkEBQFwAQEBBQMBAAIGCAF/AUHQqwQLB30LBm1lbW9yeQIABGluaXQACAdub3RlX29uAAkGcmVuZGVyAAoIcGFkX25vdGUACw50eXBlX2Zyb21fcm93cwAMBG5hbWUADQxibG9ja19mcmFtZXMADglzZXRfc291bmQADwtzb3VuZF9jb3VudAAQCnNvdW5kX25hbWUAEQrhJBaaAQEDfwJAIAJFDQAgACEDIAIhBAJAIAJBB3EiBUUNACACQXhxIQQgACEDA0AgAyABOgAAIANBAWohAyAFQX9qIgUNAAsLIAJBCEkNAANAIAMgAToAByADIAE6AAYgAyABOgAFIAMgAToABCADIAE6AAMgAyABOgACIAMgAToAASADIAE6AAAgA0EIaiEDIARBeGoiBA0ACwsgAAv9AQEGfyOAgICAAEEQayIEIAM2AgxBACEFA38CQAJAIAItAAAiBkElRg0AIAYNAQJAIAFFDQAgACAFIAFBf2ogBSABSRtqQQA6AAALIAUPCyACLQABQfMARw0AIAJBAWohAiAEIANBBGoiBzYCDAJAIAMoAgAiBi0AACIIDQAgByEDIAJBAWohAgwCCyAGQQFqIQYDQAJAIAVBAWoiCSABTw0AIAAgBWogCDoAAAsgBi0AACEIIAZBAWohBiAJIQUgCA0ACyAHIQMgCSEFIAJBAWohAgwBCwJAIAVBAWoiCCABTw0AIAAgBWogBjoAAAsgCCEFIAJBAWohAgwACwsKACAAEJmAgIAACwoAIAAQmoCAgAALFwBBsI+AgABBgAEQm4CAgABBsI+AgAALRgEBfyOAgICAAEEQayIDJICAgIAAIAMgATYCDCADIAA6AAggAyADKQIINwMAIAMgAhCTgICAACEBIANBEGokgICAgAAgAQsOACAAQf8BcRCSgICAAAtPAQF/I4CAgIAAQRBrIgIkgICAgAAgAiABNgIMIAIgADoACCACIAIpAgg3AwAgAkGwk4CAAEEQEJSAgIAAGiACQRBqJICAgIAAQbCTgIAACwUAQYABCwoAIAAQlYCAgAALCAAQl4CAgAALCgAgABCYgICAAAsUACAAQQdxQQJ0QYCIgIAAaigCAAvEAQEGf0F/IQICQCABQQBIDQAgACgCBCIDQQZLDQAgAC0AAEH/AXEiAEELSw0AQQAgAGshBCADQQJ0IgJB44mAgABqIQUgAkHiiYCAAGohBiACQeGJgIAAaiEHQX8hA0EyIQIDQAJAAkAgBCACasFBDG8iAEEMaiAAIABBc0sbIgBFDQAgACAHLAAARg0AIAAgBiwAAEYNACAAIAUsAABHDQELIANBAWoiAyABRg0CCyACQQFqIgJBgAFHDQALQX8hAgsgAguTAQECfyOAgICAAEEQayIDJICAgIAAAkACQAJAIAAtAAAiBEELSw0AIAAoAgQiAEEHSQ0BCyABIAJB+IiAgABBABCHgICAABoMAQsgAyAAQQJ0QcCJgIAAaigCADYCBCADIARBAnRBkImAgABqKAIANgIAIAEgAkGyiICAACADEIeAgIAAGgsgA0EQaiSAgICAACABC80CAQN9QQAgAEEAQQAoAqCPgIAAIABKG0EAIABBf0obIgA2AsCTgIAAQdCTgIAAQYCKgIAAIABB4ABsaiIAQQRqEJaAgIAAQeCbgIAAIABBJGoQloCAgAAgACoCREPNzMw9EICAgIAAIQFBACoC5KOAgAAhAiAAKgJIIQNDbxKDOhCBgICAACACIAOUlRCCgICAACEDQQBDAACAPyACIAFDbxKDOpSUlTgC7KOAgABBACADOALoo4CAAEEAQwAAgL8gAiAAKgJMQwrXIzwQgICAgACUlRCCgICAADgC8KOAgAAgACoCXCEBQwAAAEAgACoCUEMAAJZElRCDgICAACEDQQAgATgC+KOAgABBACADOAL0o4CAAEEAIAAqAlRD2w/JQJRDAAAAQ5QgApU4AvyjgIAAQQAgACoCWEMAAJZElUMVcjE/lDgCgKSAgAAL5QMCAn8EfUEAIQIgACEDQwAAAAAhBANAIAKyQ9sPyUCUQwAAgDuUIQVDAAAAACEGAkAgASoCACIHQwAAAABbDQAgByAFEISAgIAAlEMAAAAAkiEGCwJAIAEqAgQiB0MAAAAAWw0AIAcgBSAFkhCEgICAAJQgBpIhBgsCQCABKgIIIgdDAAAAAFsNACAHIAVDAABAQJQQhICAgACUIAaSIQYLAkAgASoCDCIHQwAAAABbDQAgByAFQwAAgECUEISAgIAAlCAGkiEGCwJAIAEqAhAiB0MAAAAAWw0AIAcgBUMAAKBAlBCEgICAAJQgBpIhBgsCQCABKgIUIgdDAAAAAFsNACAHIAVDAADAQJQQhICAgACUIAaSIQYLAkAgASoCGCIHQwAAAABbDQAgByAFQwAA4ECUEISAgIAAlCAGkiEGCwJAIAEqAhwiB0MAAAAAWw0AIAcgBUMAAABBlBCEgICAAJQgBpIhBgsgAyAGOAIAIAaLIgYgBCAGIAReGyEEIANBBGohAyACQQFqIgJBgAJHDQALAkAgBEMAAAAAXkUNAEEAIQEDQCAAIAFqIgIgAioCACAElTgCACACQQRqIgIgAioCACAElTgCACABQQhqIgFBgAhHDQALCyAAIAAqAgA4AoAICwsAQQAoAqCPgIAACzgBAX9B+IiAgAAhAQJAIABBAEgNAEEAKAKgj4CAACAATA0AQYCKgIAAIABB4ABsaigCACEBCyABC/MCAQJ9QQAgADgC5KOAgABBAEEANgKEpICAAEGQpICAAEEAQcADEIaAgIAAGkEAQQA2AsCTgIAAQdCTgIAAQYCKgIAAQQRqEJaAgIAAQeCbgIAAQYCKgIAAQSRqEJaAgIAAQYCKgIAAKgJEQ83MzD0QgICAgAAhAUEAKgLko4CAACEAQYCKgIAAKgJIIQJDbxKDOhCBgICAACAAIAKUlRCCgICAACECQQBDAACAPyAAIAFDbxKDOpSUlTgC7KOAgABBACACOALoo4CAAEEAQwAAgL8gAEGAioCAACoCTEMK1yM8EICAgIAAlJUQgoCAgAA4AvCjgIAAQYCKgIAAKgJcIQFDAAAAQEGAioCAACoCUEMAAJZElRCDgICAACECQQAgATgC+KOAgABBACACOAL0o4CAAEEAQYCKgIAAKgJUQ9sPyUCUQwAAAEOUIACVOAL8o4CAAEEAQYCKgIAAKgJYQwAAlkSVQxVyMT+UOAKApICAAAvRCgIRfwF9AkAgAEH/AEsNAEEAIQECQAJAQQAtAJCkgIAAIgJFDQBBACgClKSAgAAgAEYNAQsCQEEALQCspICAACIDRQ0AQQEhAUEAKAKwpICAACAARg0BCwJAQQAtAMikgIAAIgRFDQBBAiEBQQAoAsykgIAAIABGDQELAkBBAC0A5KSAgAAiBUUNAEEDIQFBACgC6KSAgAAgAEYNAQsCQEEALQCApYCAACIGRQ0AQQQhAUEAKAKEpYCAACAARg0BCwJAQQAtAJylgIAAIgdFDQBBBSEBQQAoAqClgIAAIABGDQELAkBBAC0AuKWAgAAiCEUNAEEGIQFBACgCvKWAgAAgAEYNAQsCQEEALQDUpYCAACIJRQ0AQQchAUEAKALYpYCAACAARg0BCwJAQQAtAPClgIAAIgpFDQBBCCEBQQAoAvSlgIAAIABGDQELAkBBAC0AjKaAgAAiC0UNAEEJIQFBACgCkKaAgAAgAEYNAQsCQEEALQCopoCAACIMRQ0AQQohAUEAKAKspoCAACAARg0BCwJAQQAtAMSmgIAAIg1FDQBBCyEBQQAoAsimgIAAIABGDQELAkBBAC0A4KaAgAAiDkUNAEEMIQFBACgC5KaAgAAgAEYNAQsCQEEALQD8poCAACIPRQ0AQQ0hAUEAKAKAp4CAACAARg0BCwJAQQAtAJingIAAIhBFDQBBDiEBQQAoApyngIAAIABGDQELQQ8gAkEAR0EALQC0p4CAACIRQQBHQQAoAringIAAIABGcSIBG0EDQQIgBBsgASACRXIgA0VyIgEbQQVBBCAGGyABIARFciAFRXIiARtBB0EGIAgbIAEgBkVyIAdFciIBQQFxG0EJQQggChsgASAIRXIgCUVyIgFBAXEbQQtBCiAMGyABIApFciALRXIiAUEBcRtBDUEMIA4bIAEgDEVyIA1FciIBQQFxG0EPQQ4gEBsgASAORXIgD0VyQQFxIgIbIQEgAg0AIBBFDQAgEUUNAEEPQQ5BDUEMQQtBCkEJQQhBB0EGQQVBBEEDQQJBACoCwKSAgABBACoCpKSAgABdIgFBACoC3KSAgAAgAUEcbEGkpICAAGoqAgBdGyIBQQAqAvikgIAAIAFBHGxBpKSAgABqKgIAXRsiAUEAKgKUpYCAACABQRxsQaSkgIAAaioCAF0bIgFBACoCsKWAgAAgAUEcbEGkpICAAGoqAgBdGyIBQQAqAsylgIAAIAFBHGxBpKSAgABqKgIAXRsiAUEAKgLopYCAACABQRxsQaSkgIAAaioCAF0bIgFBACoChKaAgAAgAUEcbEGkpICAAGoqAgBdGyIBQQAqAqCmgIAAIAFBHGxBpKSAgABqKgIAXRsiAUEAKgK8poCAACABQRxsQaSkgIAAaioCAF0bIgFBACoC2KaAgAAgAUEcbEGkpICAAGoqAgBdGyIBQQAqAvSmgIAAIAFBHGxBpKSAgABqKgIAXRsiAUEAKgKQp4CAACABQRxsQaSkgIAAaioCAF0bIgFBACoCrKeAgAAgAUEcbEGkpICAAGoqAgBdGyIBQQAqAsingIAAIAFBHGxBpKSAgABqKgIAXRshAQsCQCABQRxsIgFBkKSAgABqIgItAAANACABQaSkgIAAakEANgIAIAFBmKSAgABqQgA3AgALIAFBlKSAgABqIAA2AgBDAAAAQCAAQbt/arJDAABAQZUQg4CAgAAhEiABQaikgIAAakGAgID8AzYCACABQZGkgIAAakEBOgAAIAJBAToAACABQaCkgIAAaiASQwAA3EOUQwAAgEOUQQAqAuSjgIAAlTgCAAsLlwgMAX8GfQN/An0EfwF9AX8BfQN/AX0BfwN9QdCngIAAQQAgAUGAASABQYABSBsiAkECdBCGgICAABpDAACAPyEDAkBBACoCgKSAgAAiBEMAAAAAXkUNACAEQQAqAoSkgIAAEISAgIAAlBCCgICAACEDQQBBACoC/KOAgABBACoChKSAgACSIgQ4AoSkgIAAIARD2w/JQF5FDQBBACAEQ9sPycCSOAKEpICAAAtBACoC6KOAgAAhBUEAKgLso4CAACEGQQAqAvCjgIAAIQdBACoC9KOAgAAhCEEAIQkCQAJAA0ACQAJAIAlBHGwiCkGQpICAAGoiCy0AAEUNACABQQFIDQEgCCADIApBoKSAgABqKgIAlCIMlCENIApBnKSAgABqIQ4gCkGRpICAAGoiDy0AACEQIApBpKSAgABqIhEqAgAhEiAKQaikgIAAaiITKgIAIRQgCkGYpICAAGoiFSoCACEEQdCngIAAIQogAiEWA0ACQAJAIASLQwAAAE9dRQ0AIASoIRcMAQtBgICAgHghFwsgDCAEkiIYQwAAgENgIRkgGEMAAIDDkiEaIBQgBCAXspMiBCAXQQJ0IhdB1JOAgABqKgIAIBdB0JOAgABqKgIAIhuTlCAbkiAEIBdB5JuAgABqKgIAIBdB4JuAgABqKgIAIhuTlCAbkiIEk5QgBJIhGwJAIAhDAACAP1sNACAOIA0gDioCACIEkiIcQwAAgMOSIBwgHEMAAIBDYBs4AgACQAJAIASLQwAAAE9dRQ0AIASoIRcMAQtBgICAgHghFwsgFCAEIBeykyIEIBdBAnQiF0HUk4CAAGoqAgAgF0HQk4CAAGoqAgAiHJOUIBySIAQgF0Hkm4CAAGoqAgAgF0Hgm4CAAGoqAgAiHJOUIBySIgSTlCAbIASSkkMAAAA/lCEbCyAaIBggGRshBCAKIBsgEpQgCioCAJI4AgAgFCAHlCEUAkACQCAQQf8BcUUNACARIBIgBpIiEjgCACASQwAAgD9gRQ0BQQAhECAPQQA6AAAgEUGAgID8AzYCAEMAAIA/IRIMAQsgESASIAWUIhI4AgBBACEQIBJDbxIDOl1FDQAgEyAUOAIAIBUgBDgCACALQQA6AAAMAgsgCkEEaiEKIBZBf2oiFg0ACyATIBQ4AgAgFSAEOAIACyAJQQFqIglBEEYNAgwBCyAJQQFqIglBEEcNAAwCCwsgAUEBSA0AQQAhCkEAKgL4o4CAAEMAAIA+lCESA0AgACAKaiIWQQJqIRkCQAJAIBIgCkHQp4CAAGoqAgCUEIWAgIAAQ83MTD+UQwD+/0aUIgSLQwAAAE9dRQ0AIASoIRcMAQtBgICAgHghFwsgGSAXOwEAIBYgFzsBACAKQQRqIQogAkF/aiICDQALCwsLrAcBAEGACAukBwAAAAAAAAAAAQAAAAMAAAACAAAABAAAAAUAAAAGAAAATXVzaWMgQm94AFN0cmluZ3MAJXMlcwBLZXl0YXIAR3VpdGFyAEhhcnAAUGlhbm8AT3JnYW4AZGltAGF1ZwBFYgBEYgBCYgBBYgBHAEYARQBEAEMAQgBBAD8AbTcAbWFqNwBGIwAAAAAAAAAAAAAAAHIEAABhBAAAcAQAAF4EAABuBAAAbAQAAIIEAABqBAAAZwQAAHYEAABkBAAAdAQAAIQEAABYBAAAgAQAAFYEAAB9BAAAegQAAFoEAAAAAAAAAAQH/wADB/8ABAcKAAMG/wAEBwsAAwcKAAQI/wAAAABFBAAAAACAPwAAAD+amZk+mpkZPgrXoz0AAAAAAAAAAAAAAAAAAIA/AACAPs3MzD2PwvU8AAAAAAAAAAAAAAAAAAAAAAAAAEAAAABAmpkZPwAAAAAAAAAAAAAAAAAAgD9KBAAAAACAPzMzMz9mZuY+mpmZPs3MTD6PwvU9CtejPc3MTD0AAIA/mpmZPs3MzD0K1yM9AAAAAAAAAAAAAAAAAAAAAAAAwD8AAGBAMzOzPgAAQEAAAAAAAAAAAGZmZj8+BAAAAACAP83MTD+amRk/ZmbmPjMzsz4AAIA+7FE4Po/C9T0AAIA/MzOzPo/C9T3NzEw9AAAAAAAAAAAAAAAAAAAAAAAAgD/NzMw/7FE4PgAAAAAAAAAAAAAAAJqZWT83BAAAAACAPwAAAD/D9ag+AACAPs3MTD57FC4+KVwPPo/C9T0AAIA/ZmbmPilcjz7sUTg+j8L1PQrXoz3NzEw9j8L1PAAAAEEAAIBAAAAAQAAAQEEAALBAAABAQTMzMz8gBAAAAACAPwAAAABmZuY+AAAAAJqZmT4AAAAAAAAAAJqZGT4AAIA/AAAAAM3MzD0AAAAAj8L1PAAAAAAAAAAAAAAAAAAAgD+amZk/mpmZPgAAAAAAAAAAAAAAAGZmZj9QBAAAAACAP83MTD+amRk/AAAAAM3MzD4AAAAAAAAAAJqZmT4AAIA/zcxMP5qZGT8AAAAAzczMPgAAAAAAAAAAmpmZPgAAcEEAAMBAAAAgQQAAAAAAAMBAAADAQGZmJj8qBAAAAACAP83MDD9cj8I+KVyPPs3MTD6amRk+rkfhPQrXoz0AAIA/zczMPs3MTD7NzMw9zcxMPQrXozwAAAAAAAAAAAAANEMAAKBAAABAQAAAEEEAAKBAAAAAQTMzMz8HAAAA';
 const ROOTS = [1, 8, 3, 10, 5, 0, 7, 2, 9, 4, 11, 6];
 const NN = ['C','Db','D','Eb','E','F','F#','G','Ab','A','Bb','B'];
 const PADS = 12;
@@ -193,6 +244,8 @@ const keysEl = $('keys'), plate = $('plate'), logEl = $('log');
 const t0 = performance.now();
 let eng = makeJsEngine(), ctx = null, node = null, spEng = null;
 let cur = {root: 0, type: 0};
+let sound = 0;
+try { sound = +(localStorage.getItem('digichord-sound') || 0) || 0; } catch (e) {}
 const holds = new Map();          // "row,col" -> number of fingers on that button
 const strokes = new Map();        // pointerId -> last pad
 
@@ -266,6 +319,24 @@ keysEl.addEventListener('keyup', e => {
 });
 $('inst').addEventListener('contextmenu', e => e.preventDefault());
 
+// ---- instrument sounds (firmware sounds.c) ----
+const soundsEl = $('sounds');
+function paintSounds() {
+  const n = eng.soundCount();
+  if (sound >= n) sound = 0;
+  soundsEl.innerHTML = Array.from({length: n}, (_, i) => `<button type="button" data-s="${i}" aria-pressed="${i === sound}"></button>`).join('');
+  soundsEl.querySelectorAll('button').forEach(b => b.textContent = eng.soundName(+b.dataset.s));
+}
+function pickSound(i) {
+  sound = i;
+  try { localStorage.setItem('digichord-sound', String(i)); } catch (e) {}
+  if (node) node.port.postMessage({sound: i}); else if (spEng) spEng.setSound(i);
+  soundsEl.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', String(+b.dataset.s === i)));
+  if (ctx) setOn();
+  log('audio', 'sound: ' + eng.soundName(i));
+}
+soundsEl.addEventListener('click', e => { const b = e.target.closest('button'); if (b) { startAudio(); pickSound(+b.dataset.s); } });
+
 // ---- strum plate: every newly touched strip plays one note ----
 function padAt(e) {
   const r = plate.getBoundingClientRect();
@@ -307,24 +378,25 @@ async function startAudio() {
   ctx.resume().catch(() => {});
   $('power').classList.add('on');
   try {
-    const src = `const MATH={sinf:Math.sin,logf:Math.log,expf:Math.exp,powf:Math.pow,tanhf:Math.tanh};
+    const src = `const MATH={sinf:Math.sin,logf:Math.log,expf:Math.exp,powf:Math.pow,tanhf:Math.tanh,fmaxf:Math.max};
 ${wrapWasm}\n${makeJsEngine}
 class P extends AudioWorkletProcessor{constructor(o){super();let e;
  try{if(o.processorOptions.js)throw 0;e=wrapWasm(new WebAssembly.Instance(new WebAssembly.Module(o.processorOptions.wasm),{env:MATH}));}catch(x){e=makeJsEngine();}
- e.init(sampleRate);this.e=e;this.pos=1e9;this.n=0;
- this.port.onmessage=m=>this.e.noteOn(m.data.note);this.port.postMessage({engine:e.kind});}
+ e.init(sampleRate);e.setSound(o.processorOptions.sound||0);this.e=e;this.pos=1e9;this.n=0;
+ this.port.onmessage=m=>{const d=m.data;if(d.sound!=null)this.e.setSound(d.sound);if(d.note!=null)this.e.noteOn(d.note);};this.port.postMessage({engine:e.kind});}
  process(i,o){const L=o[0][0],R=o[0][1];for(let k=0;k<L.length;k++){if(this.pos>=this.n){this.buf=this.e.render();this.n=this.buf.length/2;this.pos=0;}
  L[k]=this.buf[2*this.pos]/32768;if(R)R[k]=this.buf[2*this.pos+1]/32768;this.pos++;}return true;}}
 registerProcessor('omni',P);`;
     const url = URL.createObjectURL(new Blob([src], {type: 'application/javascript'}));
     await ctx.audioWorklet.addModule(url);
-    node = new AudioWorkletNode(ctx, 'omni', {numberOfInputs: 0, outputChannelCount: [2], processorOptions: {wasm: wasmBytes, js: forceJs}});
+    node = new AudioWorkletNode(ctx, 'omni', {numberOfInputs: 0, outputChannelCount: [2], processorOptions: {wasm: wasmBytes, js: forceJs, sound}});
     node.port.onmessage = m => { engLabel(m.data.engine); log('audio', 'engine: ' + m.data.engine + ', audio worklet'); };
     node.connect(ctx.destination);
   } catch (err) {
     // Fallback: run the engine on the page itself
     spEng = eng.kind === 'wasm' ? await loadWasm() || makeJsEngine() : makeJsEngine();
     spEng.init(ctx.sampleRate);
+    spEng.setSound(sound);
     let buf = null, pos = 0, n = 0;
     const sp = ctx.createScriptProcessor(512, 0, 2);
     sp.onaudioprocess = ev => {
@@ -340,7 +412,7 @@ registerProcessor('omni',P);`;
   setOn();
   log('audio', `I2S stand-in started at ${ctx.sampleRate} Hz`);
 }
-function setOn() { $('power').classList.add('on'); $('snd').textContent = `Sound on, ${ctx.sampleRate} Hz`; }
+function setOn() { $('power').classList.add('on'); $('snd').textContent = `Sound on · ${eng.soundName(sound)}`; }
 async function loadWasm() {
   if (forceJs) return null;
   try {
@@ -360,8 +432,10 @@ $('power').addEventListener('click', async () => {
   log('main', 'boot, chord engine: ' + (eng.kind === 'wasm' ? 'firmware C code (wasm)' : 'JS copy'));
   log('strumplate', 'MPR121 ready, 12 pads (simulated)');
   paint();
+  paintSounds();
 })();
 paint();
+paintSounds();
 }
 </script>
 </body>

@@ -11,6 +11,12 @@
 #include "esp_log.h"
 
 static i2s_chan_handle_t s_tx = NULL;
+static volatile int s_requested_sound = -1;
+
+void audio_request_sound(int index)
+{
+    s_requested_sound = index;
+}
 
 void audio_out_init(void)
 {
@@ -46,6 +52,15 @@ void audio_task(void *arg)
     static int16_t buf[AUDIO_BLOCK_FRAMES * 2];
 
     while (1) {
+        // Sound changes are applied here, between blocks, so the synth
+        // is never rebuilt halfway through rendering
+        int req = s_requested_sound;
+        if (req >= 0) {
+            s_requested_sound = -1;
+            synth_set_sound(req);
+            ESP_LOGI("audio", "sound: %s", synth_sound_name(req));
+        }
+
         // Every new pad touch = one note of whatever chord is selected now
         int pad;
         while (xQueueReceive(strum_queue, &pad, 0) == pdTRUE) {

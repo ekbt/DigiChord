@@ -1,0 +1,321 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DigiChord Emulator</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Michroma&family=Barlow:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE: a working instrument you pick up and play, with a little bench-test honesty underneath.
+   IDEA: the page is the DIY Omnichord itself: ivory housing, chord keypad, copper-tape strum plate.
+   PICTURE: the instrument fills the first screen; nothing sits before it but a slim nameplate.
+   COLOUR and TYPE: ivory or graphite housing, near-black plate, copper strips, one orange LED. Michroma nameplate and readout, Barlow labels.
+   LAYOUT: one column like holding the instrument: keypad left, strum plate right, serial monitor and test notes below. */
+:root{color-scheme:light dark;--bg:light-dark(#e8e5dd,#1c1d20);--ink:light-dark(#1b1c1e,#ecebe6);--mute:light-dark(#5f5c55,#a4a29b);--well:light-dark(#d6d2c7,#26282c);--edge:light-dark(#c4bfb2,#34363b);--led:#ff5a2a;--plate:#16171a}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Barlow,system-ui,sans-serif;overflow-x:clip}
+.wrap{max-width:680px;margin:0 auto;padding:0 max(3vw,12px)}
+h1,h2,.readout b{font-family:Michroma,Barlow,sans-serif;font-weight:400}
+button{font:inherit;color:inherit}
+button:focus-visible{outline:3px solid var(--led);outline-offset:2px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+
+<style>
+.top{display:flex;align-items:center;gap:12px;padding-top:18px;padding-bottom:12px}
+.top h1{font-size:clamp(17px,4.4vw,24px);line-height:1.1;margin:0;letter-spacing:.02em}
+.top p{margin:2px 0 0;color:var(--mute);font-size:14px}
+.power{margin-left:auto;flex:none;display:flex;align-items:center;gap:8px;min-height:44px;padding:0 16px;border-radius:22px;border:1px solid var(--edge);background:var(--well);cursor:pointer;font-weight:600}
+.power i{width:10px;height:10px;border-radius:50%;background:#555}
+.power.on i{background:var(--led);box-shadow:0 0 10px var(--led)}
+</style>
+<header class="wrap top">
+  <div><h1>DIGICHORD</h1><p>Online emulator by EK_Electronics. Runs the real firmware code.</p></div>
+  <button class="power" id="power" type="button"><i></i><span>Power</span></button>
+</header>
+
+<style>
+.readout{background:#121315;color:#f3efe6;border-radius:12px;padding:12px 16px;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 12px;align-items:end;border:1px solid #000;box-shadow:inset 0 2px 10px #000}
+.readout b{font-size:clamp(28px,8vw,40px);line-height:1.05;color:var(--led);text-shadow:0 0 14px #ff5a2a66}
+.readout span{font-size:14px;color:#b9b4a8;white-space:nowrap}
+.readout .eng{text-align:right;font-size:13px}
+.sounds{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0 0}
+.sounds button{min-height:40px;padding:0 14px;border-radius:20px;border:1px solid var(--edge);background:var(--well);font-weight:600;font-size:15px;cursor:pointer}
+.sounds button[aria-pressed=true]{background:#121315;color:var(--led);border-color:var(--led);box-shadow:0 0 10px #ff5a2a55}
+.inst{display:grid;grid-template-columns:minmax(0,1.9fr) minmax(0,1fr);gap:12px;margin:12px 0;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+.keys{background:var(--well);border:1px solid var(--edge);border-radius:12px;padding:8px;display:grid;grid-template-columns:30px repeat(3,minmax(0,1fr));gap:5px;align-content:start}
+.keys .hd{font-size:13px;color:var(--mute);text-align:center;font-weight:600}
+.keys .rt{display:flex;align-items:center;justify-content:center;font-size:13px;font-weight:600;color:var(--mute);position:relative}
+.keys .rt.sel::before{content:"";position:absolute;left:0;width:6px;height:6px;border-radius:50%;background:var(--led);box-shadow:0 0 6px var(--led)}
+.k{height:40px;border-radius:7px;border:1px solid #0003;font-weight:600;font-size:14px;cursor:pointer;box-shadow:0 3px 0 #0004;transition:transform .05s}
+.k0{background:light-dark(#fdfcf8,#4a4d54)}.k1{background:light-dark(#c8c3b6,#33363c)}.k2{background:light-dark(#43464d,#17181b);color:#f3efe6}
+.k.down{transform:translateY(3px);box-shadow:0 0 0 #0000,inset 0 0 0 2px var(--led)}
+.k.sel{box-shadow:0 3px 0 #0004,inset 0 0 0 2px var(--led)}
+.plate{position:relative;background:var(--plate);border-radius:12px;padding:8px;display:flex;flex-direction:column;gap:5px;cursor:ns-resize;border:1px solid #000}
+.pad{flex:1;border-radius:3px;background:linear-gradient(90deg,#9a5b2c,#d79a64 45%,#b8743f);display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:600;color:#2a1608;transition:box-shadow .3s,filter .3s}
+.pad.hit{filter:brightness(1.35);box-shadow:0 0 14px #ffb36b;transition:none}
+.plate small{position:absolute;right:10px;font-size:11px;color:#8d877b}
+.plate .hi{top:-18px}.plate .lo{bottom:-18px}
+.combo{font-size:14px;color:var(--mute);margin:20px 0 0}
+.combo b{color:var(--ink);font-weight:600}
+.row{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;margin-top:10px}
+.latch{display:flex;align-items:center;gap:8px;min-height:44px;font-size:15px;cursor:pointer}
+.latch input{width:20px;height:20px;accent-color:var(--led)}
+</style>
+<main class="wrap">
+  <div class="readout"><b id="chord">C</b><span class="eng" id="eng">Engine loading</span><span id="tones">Notes: C E G</span><span class="eng" id="snd">Sound off</span></div>
+  <div class="sounds" id="sounds" role="group" aria-label="Instrument sound"></div>
+  <div class="inst" id="inst">
+    <div class="keys" id="keys"></div>
+    <div class="plate" id="plate"><small class="hi">high</small><small class="lo">low</small></div>
+  </div>
+  <p class="combo">Hold buttons in one row together: <b>Maj+m</b> = dim, <b>Maj+7</b> = maj7, <b>m+7</b> = m7, <b>all three</b> = aug. Swipe the copper strips to strum.</p>
+  <div class="row">
+    <label class="latch"><input type="checkbox" id="latch"> Sticky buttons (tap to hold, for mouse users)</label>
+  </div>
+</main>
+
+<style>
+.mon{margin:20px 0 0}
+.mon h2,.test h2{font-size:15px;margin:0 0 8px;letter-spacing:.02em}
+.mon pre{margin:0;background:#0f1011;color:#9fe2a7;border-radius:10px;padding:12px;font:13px/1.5 ui-monospace,Menlo,Consolas,monospace;height:9.5em;overflow:auto;white-space:pre-wrap}
+.test{margin:24px 0 40px;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:12px 20px}
+.test div{border-top:2px solid var(--edge);padding-top:10px}
+.test ul{margin:0;padding-left:18px;font-size:15px}
+.test li{margin:4px 0}
+.note{font-size:14px;color:var(--mute);margin:0 0 30px}.note a{color:inherit}
+</style>
+<section class="wrap mon">
+  <h2>Serial monitor</h2>
+  <pre id="log"></pre>
+</section>
+<section class="wrap test">
+  <div><h2>Tested here</h2><ul>
+    <li>The real <code>chords.c</code> and <code>synth.c</code> from the firmware, compiled to WebAssembly</li>
+    <li>All 84 chords, button combos and the 12-strip note layout</li>
+    <li>The sound engine and all 7 instrument sounds from <code>sounds.c</code></li>
+    <li>"Last chord pressed stays selected" button rule (same logic, rewritten for the browser)</li>
+  </ul></div>
+  <div><h2>Needs the real parts</h2><ul>
+    <li>Wiring, pins and the diodes in the button matrix</li>
+    <li>MPR121 sensitivity on your copper strips</li>
+    <li>I2S output to the PCM5102A and the amp</li>
+    <li>Button debounce timing</li>
+  </ul></div>
+</section>
+<p class="wrap note">On iPhone, turn off silent mode to hear sound. DigiChord by EK_Electronics (ekbt), based on <a href="https://github.com/sydneyyangg/Omnichord-ESP32">Omnichord-ESP32</a> by sydneyyangg.</p>
+
+<script>
+/*ENGINE*/
+</script>
+<script>
+{
+const WASM_B64 = '__WASM_B64__';
+const ROOTS = [1, 8, 3, 10, 5, 0, 7, 2, 9, 4, 11, 6];
+const NN = ['C','Db','D','Eb','E','F','F#','G','Ab','A','Bb','B'];
+const PADS = 12;
+const $ = id => document.getElementById(id);
+const keysEl = $('keys'), plate = $('plate'), logEl = $('log');
+const t0 = performance.now();
+let eng = makeJsEngine(), ctx = null, node = null, spEng = null;
+let cur = {root: 0, type: 0};
+let sound = 0;
+try { sound = +(localStorage.getItem('digichord-sound') || 0) || 0; } catch (e) {}
+const holds = new Map();          // "row,col" -> number of fingers on that button
+const strokes = new Map();        // pointerId -> last pad
+
+function log(tag, msg) {
+  const ms = Math.round(performance.now() - t0);
+  logEl.textContent += `I (${ms}) ${tag}: ${msg}\n`;
+  const lines = logEl.textContent.split('\n');
+  if (lines.length > 60) logEl.textContent = lines.slice(-60).join('\n');
+  logEl.scrollTop = logEl.scrollHeight;
+}
+const noteName = n => NN[n % 12] + (Math.floor(n / 12) - 1);
+
+// ---- keypad: 12 rows (roots, Omnichord order) x Major / minor / 7th ----
+keysEl.innerHTML = '<span></span><span class="hd">Maj</span><span class="hd">m</span><span class="hd">7</span>' +
+  ROOTS.map((r, i) => `<span class="rt" id="rt${i}">${NN[r]}</span>` +
+    ['', 'm', '7'].map((s, k) => `<button type="button" class="k k${k}" data-c="${i}" data-r="${k}">${NN[r]}${s}</button>`).join('')).join('');
+const padsEl = Array.from({length: PADS}, (_, i) => {
+  const d = document.createElement('div'); d.className = 'pad'; plate.insertBefore(d, plate.querySelector('.lo')); return d;
+}).reverse();                     // pads[0] is the bottom (lowest) strip
+
+function maskOf(c) {
+  let m = 0; for (let r = 0; r < 3; r++) if (holds.get(r + ',' + c)) m |= 1 << r; return m;
+}
+function paint() {
+  $('chord').textContent = eng.name(cur.root, cur.type);
+  const pcs = [];
+  for (let p = 0; p < PADS; p++) { const n = eng.padNote(cur.root, cur.type, p); if (!pcs.includes(n % 12)) pcs.push(n % 12); }
+  pcs.sort((a, b) => ((a - cur.root + 12) % 12) - ((b - cur.root + 12) % 12));
+  $('tones').textContent = 'Notes: ' + pcs.map(p => NN[p]).join(' ');
+  padsEl.forEach((d, p) => d.textContent = noteName(eng.padNote(cur.root, cur.type, p)));
+  const col = ROOTS.indexOf(cur.root);
+  const want = [0, 1, 2, 3, 4, 5, 6, 7].filter(m => m && eng.typeFromRows(m) === cur.type)[0];
+  keysEl.querySelectorAll('.k').forEach(b => {
+    const c = +b.dataset.c, r = +b.dataset.r;
+    b.classList.toggle('down', !!holds.get(r + ',' + c));
+    b.classList.toggle('sel', c === col && !!(want & (1 << r)));
+  });
+  ROOTS.forEach((_, i) => $('rt' + i).classList.toggle('sel', i === col));
+}
+function press(c, r) {
+  const key = r + ',' + c, before = maskOf(c);
+  holds.set(key, (holds.get(key) || 0) + 1);
+  const m = maskOf(c);
+  if (m & ~before) {                // only new presses change the chord, like the firmware
+    cur = {root: ROOTS[c], type: eng.typeFromRows(m)};
+    log('chords', 'chord: ' + eng.name(cur.root, cur.type));
+  }
+  paint();
+}
+function release(c, r) {
+  const key = r + ',' + c, n = (holds.get(key) || 0) - 1;
+  if (n > 0) holds.set(key, n); else holds.delete(key);
+  paint();
+}
+const btnPointers = new Map();
+keysEl.addEventListener('pointerdown', e => {
+  const b = e.target.closest('.k'); if (!b) return;
+  e.preventDefault(); startAudio();
+  const c = +b.dataset.c, r = +b.dataset.r;
+  if ($('latch').checked) { holds.get(r + ',' + c) ? release(c, r) : press(c, r); return; }
+  btnPointers.set(e.pointerId, [c, r]); press(c, r);
+});
+const endBtn = e => { const h = btnPointers.get(e.pointerId); if (h) { btnPointers.delete(e.pointerId); release(h[0], h[1]); } };
+['pointerup', 'pointercancel'].forEach(t => window.addEventListener(t, endBtn));
+keysEl.addEventListener('keydown', e => {
+  const b = e.target.closest('.k'); if (!b || (e.key !== ' ' && e.key !== 'Enter') || e.repeat) return;
+  e.preventDefault(); startAudio(); press(+b.dataset.c, +b.dataset.r);
+});
+keysEl.addEventListener('keyup', e => {
+  const b = e.target.closest('.k'); if (b && (e.key === ' ' || e.key === 'Enter')) release(+b.dataset.c, +b.dataset.r);
+});
+$('inst').addEventListener('contextmenu', e => e.preventDefault());
+
+// ---- instrument sounds (firmware sounds.c) ----
+const soundsEl = $('sounds');
+function paintSounds() {
+  const n = eng.soundCount();
+  if (sound >= n) sound = 0;
+  soundsEl.innerHTML = Array.from({length: n}, (_, i) => `<button type="button" data-s="${i}" aria-pressed="${i === sound}"></button>`).join('');
+  soundsEl.querySelectorAll('button').forEach(b => b.textContent = eng.soundName(+b.dataset.s));
+}
+function pickSound(i) {
+  sound = i;
+  try { localStorage.setItem('digichord-sound', String(i)); } catch (e) {}
+  if (node) node.port.postMessage({sound: i}); else if (spEng) spEng.setSound(i);
+  soundsEl.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', String(+b.dataset.s === i)));
+  if (ctx) setOn();
+  log('audio', 'sound: ' + eng.soundName(i));
+}
+soundsEl.addEventListener('click', e => { const b = e.target.closest('button'); if (b) { startAudio(); pickSound(+b.dataset.s); } });
+
+// ---- strum plate: every newly touched strip plays one note ----
+function padAt(e) {
+  const r = plate.getBoundingClientRect();
+  const y = Math.min(Math.max((e.clientY - r.top) / r.height, 0), 0.9999);
+  return PADS - 1 - Math.floor(y * PADS);
+}
+function hit(p) {
+  const n = eng.padNote(cur.root, cur.type, p);
+  if (node) node.port.postMessage({note: n}); else if (spEng) spEng.noteOn(n);
+  log('strumplate', `pad ${p} -> ${noteName(n)}`);
+  const d = padsEl[p]; d.classList.remove('hit'); void d.offsetWidth; d.classList.add('hit');
+  setTimeout(() => d.classList.remove('hit'), 60);
+}
+plate.addEventListener('pointerdown', e => {
+  e.preventDefault(); startAudio();
+  plate.setPointerCapture(e.pointerId);
+  const p = padAt(e); strokes.set(e.pointerId, p); hit(p);
+});
+plate.addEventListener('pointermove', e => {
+  if (!strokes.has(e.pointerId)) return;
+  const last = strokes.get(e.pointerId), p = padAt(e);
+  if (p === last) return;
+  const step = p > last ? 1 : -1;
+  for (let q = last + step; q !== p + step; q += step) hit(q);   // fast swipes still cross every strip
+  strokes.set(e.pointerId, p);
+});
+['pointerup', 'pointercancel'].forEach(t => plate.addEventListener(t, e => strokes.delete(e.pointerId)));
+
+// ---- engines and audio ----
+const wasmBytes = Uint8Array.from(atob(WASM_B64), ch => ch.charCodeAt(0));
+const forceJs = location.hash === '#js-engine';
+function engLabel(k) { $('eng').textContent = k === 'wasm' ? 'Firmware C code' : 'JS copy of firmware'; }
+
+async function startAudio() {
+  if (ctx) { if (ctx.state !== 'running') ctx.resume().catch(() => {}); setOn(); return; }
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC) { $('snd').textContent = 'No audio in this browser'; return; }
+  ctx = new AC({latencyHint: 'interactive'});
+  ctx.resume().catch(() => {});
+  $('power').classList.add('on');
+  try {
+    const src = `const MATH={sinf:Math.sin,logf:Math.log,expf:Math.exp,powf:Math.pow,tanhf:Math.tanh,fmaxf:Math.max};
+${wrapWasm}\n${makeJsEngine}
+class P extends AudioWorkletProcessor{constructor(o){super();let e;
+ try{if(o.processorOptions.js)throw 0;e=wrapWasm(new WebAssembly.Instance(new WebAssembly.Module(o.processorOptions.wasm),{env:MATH}));}catch(x){e=makeJsEngine();}
+ e.init(sampleRate);e.setSound(o.processorOptions.sound||0);this.e=e;this.pos=1e9;this.n=0;
+ this.port.onmessage=m=>{const d=m.data;if(d.sound!=null)this.e.setSound(d.sound);if(d.note!=null)this.e.noteOn(d.note);};this.port.postMessage({engine:e.kind});}
+ process(i,o){const L=o[0][0],R=o[0][1];for(let k=0;k<L.length;k++){if(this.pos>=this.n){this.buf=this.e.render();this.n=this.buf.length/2;this.pos=0;}
+ L[k]=this.buf[2*this.pos]/32768;if(R)R[k]=this.buf[2*this.pos+1]/32768;this.pos++;}return true;}}
+registerProcessor('omni',P);`;
+    const url = URL.createObjectURL(new Blob([src], {type: 'application/javascript'}));
+    await ctx.audioWorklet.addModule(url);
+    node = new AudioWorkletNode(ctx, 'omni', {numberOfInputs: 0, outputChannelCount: [2], processorOptions: {wasm: wasmBytes, js: forceJs, sound}});
+    node.port.onmessage = m => { engLabel(m.data.engine); log('audio', 'engine: ' + m.data.engine + ', audio worklet'); };
+    node.connect(ctx.destination);
+  } catch (err) {
+    // Fallback: run the engine on the page itself
+    spEng = eng.kind === 'wasm' ? await loadWasm() || makeJsEngine() : makeJsEngine();
+    spEng.init(ctx.sampleRate);
+    spEng.setSound(sound);
+    let buf = null, pos = 0, n = 0;
+    const sp = ctx.createScriptProcessor(512, 0, 2);
+    sp.onaudioprocess = ev => {
+      const L = ev.outputBuffer.getChannelData(0), R = ev.outputBuffer.getChannelData(1);
+      for (let k = 0; k < L.length; k++) {
+        if (pos >= n) { buf = spEng.render(); n = buf.length / 2; pos = 0; }
+        L[k] = buf[2 * pos] / 32768; R[k] = buf[2 * pos + 1] / 32768; pos++;
+      }
+    };
+    sp.connect(ctx.destination);
+    engLabel(spEng.kind); log('audio', 'engine: ' + spEng.kind + ', script processor');
+  }
+  setOn();
+  log('audio', `I2S stand-in started at ${ctx.sampleRate} Hz`);
+}
+function setOn() { $('power').classList.add('on'); $('snd').textContent = `Sound on · ${eng.soundName(sound)}`; }
+async function loadWasm() {
+  if (forceJs) return null;
+  try {
+    const {instance} = await WebAssembly.instantiate(wasmBytes, {env: MATH});
+    return wrapWasm(instance);
+  } catch (e) { return null; }
+}
+$('power').addEventListener('click', async () => {
+  if (ctx && ctx.state === 'running') { ctx.suspend(); $('power').classList.remove('on'); $('snd').textContent = 'Sound off'; }
+  else await startAudio();
+});
+
+(async () => {
+  const w = await loadWasm();
+  if (w) eng = w;
+  engLabel(eng.kind);
+  log('main', 'boot, chord engine: ' + (eng.kind === 'wasm' ? 'firmware C code (wasm)' : 'JS copy'));
+  log('strumplate', 'MPR121 ready, 12 pads (simulated)');
+  paint();
+  paintSounds();
+})();
+paint();
+paintSounds();
+}
+</script>
+</body>
+</html>

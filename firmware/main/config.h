@@ -16,6 +16,9 @@
 #define ATTACK_MS            2.0f   // fade-in per note (stops clicks)
 #define MASTER_VOLUME        0.8f   // 0.0 - 1.0
 #define STRUM_LOWEST_NOTE    50     // MIDI note at the bottom of the strum plate (50 = D3)
+#define DEFAULT_SOUND        0      // sound at power-on: 0 Harp, 1 Piano, 2 Guitar, 3 Keytar,
+                                   // 4 Music Box, 5 Organ, 6 Strings (edit them in sounds.c)
+#define PIN_SOUND_BUTTON     0      // the ESP32 DevKit's BOOT button: press to switch sounds
 
 // ---------- Strum plate: MPR121 + copper strips ----------
 #define PIN_I2C_SDA          21
