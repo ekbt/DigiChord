@@ -92,3 +92,14 @@ clang --target=wasm32 -O2 -ffreestanding -nostdlib -Iemulator/wasm-build/shim -I
   -Wl,--no-entry -Wl,--allow-undefined -Wl,--strip-all -o omnichord.wasm \
   emulator/wasm-build/glue.c firmware/main/chords.c firmware/main/synth.c
 ```
+
+## License
+
+DigiChord is free for personal, hobby and educational use. **Selling it or using it commercially is not allowed.**
+
+- **Code** (firmware, emulator): [PolyForm Noncommercial 1.0.0](LICENSE.md)
+- **3D case files** (`case/`): [CC BY-NC-SA 4.0](case/LICENSE.md)
+
+The original idea and design come from [Omnichord-ESP32](https://github.com/sydneyyangg/Omnichord-ESP32) by sydneyyangg. That project is credited here, and this license covers EK_Electronics' rewrite and additions only.
+
+For commercial use, contact [@ekbt](https://github.com/ekbt).
