@@ -50,8 +50,27 @@ void audio_task(void *arg)
 {
     (void)arg;
     static int16_t buf[AUDIO_BLOCK_FRAMES * 2];
+    ESP_LOGI("audio", "I2S running: BCK=GPIO%d LCK=GPIO%d DIN=GPIO%d, %d Hz",
+             PIN_I2S_BCLK, PIN_I2S_WS, PIN_I2S_DOUT, SAMPLE_RATE);
+
+#if STARTUP_CHIME
+    // C-E-G chime at power-on: if you hear it, the whole audio path works
+    const int chime[3] = {60, 64, 67};
+    int chime_step = 0, chime_blocks = 0;
+    ESP_LOGI("audio", "playing startup chime (C E G)");
+#endif
+#if DEBUG_LOG
+    int meter_blocks = 0, peak = 0, write_errors = 0;
+    const int blocks_per_2s = 2 * SAMPLE_RATE / AUDIO_BLOCK_FRAMES;
+#endif
 
     while (1) {
+#if STARTUP_CHIME
+        if (chime_step < 3 && chime_blocks-- <= 0) {
+            synth_note_on(chime[chime_step++]);
+            chime_blocks = SAMPLE_RATE / 4 / AUDIO_BLOCK_FRAMES;   // 250 ms apart
+        }
+#endif
         // Sound changes are applied here, between blocks, so the synth
         // is never rebuilt halfway through rendering
         int req = s_requested_sound;
@@ -72,6 +91,25 @@ void audio_task(void *arg)
 
         // Blocks until the DMA has room, which also paces this loop
         size_t written = 0;
-        i2s_channel_write(s_tx, buf, sizeof(buf), &written, portMAX_DELAY);
+        esp_err_t err = i2s_channel_write(s_tx, buf, sizeof(buf), &written, portMAX_DELAY);
+
+#if DEBUG_LOG
+        if (err != ESP_OK || written != sizeof(buf)) write_errors++;
+        for (int i = 0; i < AUDIO_BLOCK_FRAMES * 2; i += 2) {
+            int v = buf[i] < 0 ? -buf[i] : buf[i];
+            if (v > peak) peak = v;
+        }
+        // one line every 2 s while something is playing (or once if I2S fails)
+        if (++meter_blocks >= blocks_per_2s) {
+            int voices = synth_active_voices();
+            if (peak > 0 || voices > 0 || write_errors > 0) {
+                ESP_LOGI("audio", "level %3d%%  notes ringing %d  I2S errors %d",
+                         peak * 100 / 32767, voices, write_errors);
+            }
+            meter_blocks = 0; peak = 0; write_errors = 0;
+        }
+#else
+        (void)err;
+#endif
     }
 }

@@ -28,6 +28,7 @@
 #define TOUCH_THRESHOLD      12     // lower = more sensitive (try 6 if under tape/acrylic)
 #define RELEASE_THRESHOLD    6      // keep at about half of TOUCH_THRESHOLD
 #define STRUM_POLL_MS        5
+#define STARTUP_CHIME        1      // 1 = play C-E-G at power-on (audio test)
 #define DEBUG_LOG            1      // 1 = log every button press/release, pad touch and note played
                                    // 0 = quiet (only chord changes and errors)
 

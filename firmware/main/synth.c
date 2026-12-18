@@ -71,6 +71,12 @@ void synth_set_sound(int index)
 
 int synth_get_sound(void) { return s_sound; }
 int synth_sound_count(void) { return SOUND_PRESET_COUNT; }
+int synth_active_voices(void)
+{
+    int n = 0;
+    for (int i = 0; i < MAX_VOICES; i++) n += s_voices[i].active;
+    return n;
+}
 const char *synth_sound_name(int index)
 {
     return (index >= 0 && index < SOUND_PRESET_COUNT) ? SOUND_PRESETS[index].name : "?";
