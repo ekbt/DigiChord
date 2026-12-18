@@ -64,3 +64,10 @@ const char *chord_name(chord_t c, char *buf, size_t len)
     }
     return buf;
 }
+
+const char *note_name(int midi_note, char *buf, size_t len)
+{
+    if (midi_note < 0 || midi_note > 127) snprintf(buf, len, "?");
+    else snprintf(buf, len, "%s%d", NOTE_NAMES[midi_note % 12], midi_note / 12 - 1);
+    return buf;
+}

@@ -3,6 +3,7 @@
 // The last chord pressed stays selected after you let go, like on an Omnichord.
 
 #include "chord_buttons.h"
+#include <stdio.h>
 #include "config.h"
 #include "audio_out.h"
 #include "synth.h"
@@ -62,6 +63,17 @@ void chord_buttons_init(void)
         };
         ESP_ERROR_CHECK(gpio_config(&row_cfg));
     }
+
+#if DEBUG_LOG
+    {
+        static const char *K[12] = {"C", "Db", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"};
+        char line[160]; int n = 0;
+        for (int c = 0; c < MATRIX_COLS && n < (int)sizeof(line) - 16; c++)
+            n += snprintf(line + n, sizeof(line) - n, " %s=GPIO%d", K[COL_ROOTS[c]], COL_PINS[c]);
+        ESP_LOGI(TAG, "debug on. %d chord columns:%s", MATRIX_COLS, line);
+        ESP_LOGI(TAG, "rows: MAJ=GPIO%d MIN=GPIO%d 7TH=GPIO%d", ROW_PINS[0], ROW_PINS[1], ROW_PINS[2]);
+    }
+#endif
 
     // Sound button (BOOT button on the DevKit): pressed = low
     gpio_config_t snd_cfg = {
@@ -125,6 +137,18 @@ void chord_buttons_task(void *arg)
 
             // Debounced change in this column
             uint8_t newly_pressed = raw & (uint8_t)~stable[c];
+#if DEBUG_LOG
+            static const char *ROW_NAMES[3] = {"MAJ", "MIN", "7TH"};
+            static const char *KEY_NAMES[12] = {"C", "Db", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"};
+            uint8_t released = stable[c] & (uint8_t)~raw;
+            for (int r = 0; r < MATRIX_ROWS; r++) {
+                if ((newly_pressed | released) & (1u << r)) {
+                    ESP_LOGI(TAG, "button %s: %s %s  (column GPIO%d, row GPIO%d)",
+                             (newly_pressed & (1u << r)) ? "PRESSED " : "released",
+                             KEY_NAMES[COL_ROOTS[c]], ROW_NAMES[r], COL_PINS[c], ROW_PINS[r]);
+                }
+            }
+#endif
             stable[c] = raw;
 
             // Only react to presses, not releases. Letting go of a combo

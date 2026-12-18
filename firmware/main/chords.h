@@ -32,3 +32,6 @@ int chord_pad_note(chord_t c, int pad);
 
 // "Bbmaj7", "F#m" ...
 const char *chord_name(chord_t c, char *buf, size_t len);
+
+// "E4", "Bb3" ...
+const char *note_name(int midi_note, char *buf, size_t len);

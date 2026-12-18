@@ -6,6 +6,8 @@
 #include <stdbool.h>
 #include <stdio.h>
 #include "config.h"
+#include "chord_buttons.h"
+#include "chords.h"
 #include "driver/i2c_master.h"
 #include "esp_check.h"
 #include "esp_log.h"
@@ -186,11 +188,21 @@ void strumplate_task(void *arg)
             for (int pad = 0; pad < NUM_PADS; pad++) {
                 if (new_touches & (1u << pad)) {
                     xQueueSendToBack(strum_queue, &pad, 0);
-#if LOG_TOUCHES
-                    ESP_LOGI(TAG, "pad %d", pad);
+#if DEBUG_LOG
+                    char cn[12], nn[8];
+                    chord_t ch = chord_buttons_current();
+                    ESP_LOGI(TAG, "pad %2d touched -> SOUND: %s (chord %s)", pad,
+                             note_name(chord_pad_note(ch, pad), nn, sizeof(nn)),
+                             chord_name(ch, cn, sizeof(cn)));
 #endif
                 }
             }
+#if DEBUG_LOG
+            uint16_t released = last_touched & (uint16_t)~touched;
+            for (int pad = 0; pad < NUM_PADS; pad++) {
+                if (released & (1u << pad)) ESP_LOGI(TAG, "pad %2d released", pad);
+            }
+#endif
             last_touched = touched;
         } else if (++fails == 20) {
             ESP_LOGE(TAG, "Lost the MPR121 (loose wire?). Retrying every 2 s.");

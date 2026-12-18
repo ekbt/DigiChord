@@ -28,7 +28,8 @@
 #define TOUCH_THRESHOLD      12     // lower = more sensitive (try 6 if under tape/acrylic)
 #define RELEASE_THRESHOLD    6      // keep at about half of TOUCH_THRESHOLD
 #define STRUM_POLL_MS        5
-#define LOG_TOUCHES          0      // 1 = print every pad touch in the serial monitor
+#define DEBUG_LOG            1      // 1 = log every button press/release, pad touch and note played
+                                   // 0 = quiet (only chord changes and errors)
 
 // ---------- Chord buttons: 12 x 3 or 6 x 3 matrix ----------
 // Rows = Major / Minor / 7th. Columns = root notes.
