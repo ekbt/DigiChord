@@ -99,7 +99,7 @@ static uint8_t scan_column(int c)
     return mask;
 }
 
-#if BUTTON_PROBE
+#if BUTTON_PROBE == 1
 // Wiring probe: shows which two pins each button really connects.
 // Every column pin is pulled low in turn; every other column and row pin is read.
 // Changes from the idle state are printed. Chords are not played in this mode.
@@ -164,10 +164,64 @@ static void button_probe(void)
 }
 #endif
 
+#if BUTTON_PROBE == 2
+// Simple row monitor: all columns held LOW, rows watched directly.
+static void button_monitor(void)
+{
+    static const char *RN[3] = {"top row (MAJ)", "middle row (MIN)", "bottom row (7TH)"};
+    for (int c = 0; c < MATRIX_COLS; c++) {
+        gpio_set_direction(COL_PINS[c], GPIO_MODE_INPUT_OUTPUT_OD);
+        gpio_set_level(COL_PINS[c], 0);
+    }
+    ESP_LOGW(TAG, "=== ROW MONITOR: all columns held LOW ===");
+    ESP_LOGW(TAG, "Each row pin should read 1. Pressing any button should make its row read 0.");
+    int last[MATRIX_ROWS];
+    for (int r = 0; r < MATRIX_ROWS; r++) last[r] = -1;
+    int tick = 0;
+    while (1) {
+        for (int r = 0; r < MATRIX_ROWS; r++) {
+            int v = gpio_get_level(ROW_PINS[r]);
+            if (v != last[r] && last[r] != -1) {
+                if (v == 0) {
+                    // find the column: release all, pull one at a time
+                    int found = -1;
+                    for (int c = 0; c < MATRIX_COLS; c++) gpio_set_level(COL_PINS[c], 1);
+                    for (int c = 0; c < MATRIX_COLS && found < 0; c++) {
+                        gpio_set_level(COL_PINS[c], 0);
+                        esp_rom_delay_us(30);
+                        if (gpio_get_level(ROW_PINS[r]) == 0) found = c;
+                        gpio_set_level(COL_PINS[c], 1);
+                    }
+                    for (int c = 0; c < MATRIX_COLS; c++) gpio_set_level(COL_PINS[c], 0);
+                    if (found >= 0)
+                        ESP_LOGI(TAG, "PRESS: GPIO%d %s went LOW, button on column GPIO%d",
+                                 ROW_PINS[r], RN[r], COL_PINS[found]);
+                    else
+                        ESP_LOGW(TAG, "GPIO%d %s went LOW but no column matches (row touching GND?)",
+                                 ROW_PINS[r], RN[r]);
+                } else {
+                    ESP_LOGI(TAG, "release: GPIO%d back HIGH", ROW_PINS[r]);
+                }
+            }
+            last[r] = v;
+        }
+        if (++tick >= 50) {   // once a second
+            tick = 0;
+            ESP_LOGI(TAG, "levels: GPIO%d=%d GPIO%d=%d GPIO%d=%d  (1 = idle OK, 0 = pressed or no pull-up)",
+                     ROW_PINS[0], gpio_get_level(ROW_PINS[0]), ROW_PINS[1], gpio_get_level(ROW_PINS[1]),
+                     ROW_PINS[2], gpio_get_level(ROW_PINS[2]));
+        }
+        vTaskDelay(pdMS_TO_TICKS(20));
+    }
+}
+#endif
+
 void chord_buttons_task(void *arg)
 {
     (void)arg;
-#if BUTTON_PROBE
+#if BUTTON_PROBE == 2
+    button_monitor();
+#elif BUTTON_PROBE
     button_probe();
 #endif
     uint8_t stable[MATRIX_COLS]   = {0};   // debounced state

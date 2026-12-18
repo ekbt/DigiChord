@@ -29,7 +29,7 @@
 #define RELEASE_THRESHOLD    6      // keep at about half of TOUCH_THRESHOLD
 #define STRUM_POLL_MS        5
 #define STARTUP_CHIME        1      // 1 = play C-E-G at power-on (audio test)
-#define BUTTON_PROBE         0      // 1 = wiring test: log which pins each button joins (no chords)
+#define BUTTON_PROBE         0      // 1 = wiring probe, 2 = row monitor (no chords in either)
 #define DEBUG_LOG            1      // 1 = log every button press/release, pad touch and note played
                                    // 0 = quiet (only chord changes and errors)
 
