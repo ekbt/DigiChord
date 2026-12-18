@@ -30,16 +30,29 @@
 #define STRUM_POLL_MS        5
 #define LOG_TOUCHES          0      // 1 = print every pad touch in the serial monitor
 
-// ---------- Chord buttons: 12 x 3 matrix ----------
-// Columns = root notes, in the Omnichord's order (circle of fifths).
-// Rows    = Major / Minor / 7th.
+// ---------- Chord buttons: 12 x 3 or 6 x 3 matrix ----------
+// Rows = Major / Minor / 7th. Columns = root notes.
 // Press 2-3 buttons in the same column for the extra chords:
 //   Major+Minor = dim, Major+7th = maj7, Minor+7th = m7, all three = aug
-#define MATRIX_COLS          12
+//
+// CHORD_COLUMNS 12 = full Omnichord layout (all 12 keys, 36 buttons)
+// CHORD_COLUMNS 6  = small layout (6 keys, 18 buttons)
+#define CHORD_COLUMNS        12
+
 #define MATRIX_ROWS          3
-#define MATRIX_COL_PINS      {13, 14, 15, 16, 17, 19, 23, 25, 26, 27, 32, 33}
 #define MATRIX_ROW_PINS      {34, 35, 39}   // input-only pins: each needs a 10k pull-up to 3.3V
+
+#if CHORD_COLUMNS == 6
+#define MATRIX_COLS          6
+#define MATRIX_COL_PINS      {33, 32, 27, 26, 25, 23}
+//                            F  C  G  D  A  E      (the 6 most-used keys; change freely)
+#define MATRIX_COL_ROOTS     {5, 0, 7, 2, 9, 4}
+#else
+#define MATRIX_COLS          12
+#define MATRIX_COL_PINS      {13, 14, 15, 16, 17, 19, 23, 25, 26, 27, 32, 33}
 //                            Db Ab Eb Bb F  C  G  D  A  E  B   F#
 #define MATRIX_COL_ROOTS     {1, 8, 3, 10, 5, 0, 7, 2, 9, 4, 11, 6}
+#endif
+// Root numbers: 0 C, 1 Db, 2 D, 3 Eb, 4 E, 5 F, 6 F#, 7 G, 8 Ab, 9 A, 10 Bb, 11 B
 #define BUTTON_SCAN_MS       5
 #define DEBOUNCE_SCANS       3      // a button must read the same 3 scans in a row

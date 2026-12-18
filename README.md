@@ -87,6 +87,7 @@ The line out goes to the PAM8403, and the PAM8403 goes to the speaker.
 
 - **Rows:** Major = GPIO 34, Minor = GPIO 35, 7th = GPIO 39. Each row also needs a 10k pull-up resistor to 3.3V.
 - **Each button:** row → button → 1N4148 diode → column, with the diode's stripe toward the column.
+- **Smaller build:** you can use only 6 columns (18 buttons) instead of 12. Wire the columns to GPIO 33, 32, 27, 26, 25 and 23, and set `CHORD_COLUMNS` to `6` in `firmware/main/config.h`. The 6 keys are F, C, G, D, A and E, and you can change them in the same file.
 - **Combos:** pressing buttons in the same column together gives more chords. Major + Minor = dim, Major + 7th = maj7, Minor + 7th = m7, all three = aug.
 
 All pins and settings (sensitivity, volume, note range) are in `firmware/main/config.h`.
