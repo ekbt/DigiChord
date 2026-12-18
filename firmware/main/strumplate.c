@@ -4,6 +4,7 @@
 
 #include "strumplate.h"
 #include <stdbool.h>
+#include <stdio.h>
 #include "config.h"
 #include "driver/i2c_master.h"
 #include "esp_check.h"
@@ -87,6 +88,50 @@ static esp_err_t mpr121_setup(void)
     return ESP_OK;
 }
 
+// Look for the MPR121 on the I2C bus. Logs every chip that answers, so wiring
+// problems are easy to spot. Tries all 4 MPR121 addresses (ADD pin to GND, 3V3, SDA or SCL).
+static bool mpr121_find(bool verbose)
+{
+    // the driver logs every NACK as an error: keep it quiet while probing
+    esp_log_level_set("i2c.master", ESP_LOG_NONE);
+    if (verbose) {
+        char found[160] = "";
+        int n = 0;
+        for (uint16_t a = 0x08; a < 0x78; a++) {
+            if (i2c_master_probe(s_bus, a, 20) == ESP_OK) {
+                n += snprintf(found + n, sizeof(found) - n, " 0x%02X", a);
+                if (n >= (int)sizeof(found) - 6) break;
+            }
+        }
+        if (found[0]) ESP_LOGI(TAG, "I2C scan found:%s", found);
+        else ESP_LOGW(TAG, "I2C scan found nothing on SDA=GPIO%d, SCL=GPIO%d", PIN_I2C_SDA, PIN_I2C_SCL);
+    }
+    uint16_t addr = 0;
+    const uint16_t candidates[] = {MPR121_ADDR, 0x5A, 0x5B, 0x5C, 0x5D};
+    for (size_t i = 0; i < sizeof(candidates) / sizeof(candidates[0]) && !addr; i++) {
+        if (i2c_master_probe(s_bus, candidates[i], 20) == ESP_OK) addr = candidates[i];
+    }
+    esp_log_level_set("i2c.master", ESP_LOG_WARN);
+    if (!addr) return false;
+
+    if (s_mpr121) {
+        i2c_master_bus_rm_device(s_mpr121);
+        s_mpr121 = NULL;
+    }
+    i2c_device_config_t dev_cfg = {
+        .dev_addr_length = I2C_ADDR_BIT_LEN_7,
+        .device_address = addr,
+        .scl_speed_hz = 400000,
+    };
+    if (i2c_master_bus_add_device(s_bus, &dev_cfg, &s_mpr121) != ESP_OK) return false;
+    if (mpr121_setup() != ESP_OK) return false;
+    ESP_LOGI(TAG, "MPR121 ready at 0x%02X, %d pads", addr, NUM_PADS);
+    if (addr != MPR121_ADDR) ESP_LOGW(TAG, "(expected 0x%02X: is ADD wired to GND?)", MPR121_ADDR);
+    return true;
+}
+
+static bool s_ready = false;
+
 void strumplate_init(void)
 {
     strum_queue = xQueueCreate(32, sizeof(int));
@@ -101,18 +146,11 @@ void strumplate_init(void)
     };
     ESP_ERROR_CHECK(i2c_new_master_bus(&bus_cfg, &s_bus));
 
-    i2c_device_config_t dev_cfg = {
-        .dev_addr_length = I2C_ADDR_BIT_LEN_7,
-        .device_address = MPR121_ADDR,
-        .scl_speed_hz = 400000,
-    };
-    ESP_ERROR_CHECK(i2c_master_bus_add_device(s_bus, &dev_cfg, &s_mpr121));
-
-    if (mpr121_setup() == ESP_OK) {
-        ESP_LOGI(TAG, "MPR121 ready, %d pads", NUM_PADS);
-    } else {
-        ESP_LOGE(TAG, "MPR121 not found. Check 3.3V, GND, SDA->GPIO%d, SCL->GPIO%d, ADD->GND",
+    s_ready = mpr121_find(true);
+    if (!s_ready) {
+        ESP_LOGE(TAG, "MPR121 not found. Check: VCC->3V3, GND->GND, SDA->GPIO%d, SCL->GPIO%d, ADD->GND",
                  PIN_I2C_SDA, PIN_I2C_SCL);
+        ESP_LOGE(TAG, "Retrying every 2 s; everything else keeps working.");
     }
 }
 
@@ -121,11 +159,27 @@ void strumplate_task(void *arg)
     (void)arg;
     uint16_t last_touched = 0;
     uint8_t raw[2];
+    int fails = 0, retry_ms = 0;
     TickType_t delay_ticks = pdMS_TO_TICKS(STRUM_POLL_MS);
     if (delay_ticks == 0) delay_ticks = 1;   // always yield, or the watchdog fires
 
     while (1) {
-        if (mpr121_read(REG_TOUCHSTATUS_L, raw, 2) == ESP_OK) {
+        if (!s_ready) {
+            // not connected: try again every 2 seconds, quietly
+            retry_ms += STRUM_POLL_MS;
+            if (retry_ms >= 2000) {
+                retry_ms = 0;
+                s_ready = mpr121_find(false);
+                last_touched = 0;
+            }
+            vTaskDelay(delay_ticks);
+            continue;
+        }
+        esp_log_level_set("i2c.master", ESP_LOG_NONE);
+        esp_err_t err = mpr121_read(REG_TOUCHSTATUS_L, raw, 2);
+        esp_log_level_set("i2c.master", ESP_LOG_WARN);
+        if (err == ESP_OK) {
+            fails = 0;
             uint16_t touched = (uint16_t)(((uint16_t)raw[1] << 8) | raw[0]) & 0x0FFF;
             uint16_t new_touches = touched & (uint16_t)~last_touched;
 
@@ -138,6 +192,10 @@ void strumplate_task(void *arg)
                 }
             }
             last_touched = touched;
+        } else if (++fails == 20) {
+            ESP_LOGE(TAG, "Lost the MPR121 (loose wire?). Retrying every 2 s.");
+            s_ready = false;
+            fails = 0;
         }
         vTaskDelay(delay_ticks);
     }
