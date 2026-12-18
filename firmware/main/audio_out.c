@@ -8,6 +8,8 @@
 #include "strumplate.h"
 #include "synth.h"
 #include "driver/i2s_std.h"
+#include "driver/gpio.h"
+#include "esp_rom_sys.h"
 #include "esp_log.h"
 
 static i2s_chan_handle_t s_tx = NULL;
@@ -18,8 +20,65 @@ void audio_request_sound(int index)
     s_requested_sound = index;
 }
 
+// Checks the 3 I2S pins before audio starts: shorts to GND, to 3V3/5V, or to
+// each other. It can't see inside the DAC (the DAC never answers), so a muted
+// DAC or two swapped data wires won't show up here.
+static void i2s_pin_check(void)
+{
+    const int pins[3] = {PIN_I2S_BCLK, PIN_I2S_WS, PIN_I2S_DOUT};
+    const char *names[3] = {"BCK", "LCK", "DIN"};
+    int problems = 0;
+
+    for (int i = 0; i < 3; i++) {
+        gpio_reset_pin(pins[i]);
+        gpio_set_direction(pins[i], GPIO_MODE_INPUT);
+        gpio_set_pull_mode(pins[i], GPIO_PULLUP_ONLY);
+        esp_rom_delay_us(200);
+        int with_pullup = gpio_get_level(pins[i]);
+        gpio_set_pull_mode(pins[i], GPIO_PULLDOWN_ONLY);
+        esp_rom_delay_us(200);
+        int with_pulldown = gpio_get_level(pins[i]);
+        if (with_pullup == 0) {
+            ESP_LOGE("pincheck", "%s (GPIO%d) is stuck LOW: shorted to GND? Is it on the DAC's SCK or GND pin by mistake?", names[i], pins[i]);
+            problems++;
+        } else if (with_pulldown == 1) {
+            ESP_LOGE("pincheck", "%s (GPIO%d) is stuck HIGH: shorted to 3V3/5V? Check its wire, unplug and fix this first!", names[i], pins[i]);
+            problems++;
+        }
+    }
+    // shorts between the 3 pins: drive one high, the others pulled low
+    // (skipped if a pin is already shorted, so nothing is driven against a short)
+    for (int i = 0; i < 3 && problems == 0; i++) {
+        for (int j = 0; j < 3; j++) {
+            gpio_set_direction(pins[j], GPIO_MODE_INPUT);
+            gpio_set_pull_mode(pins[j], GPIO_PULLDOWN_ONLY);
+        }
+        gpio_set_direction(pins[i], GPIO_MODE_OUTPUT);
+        gpio_set_level(pins[i], 1);
+        esp_rom_delay_us(200);
+        for (int j = i + 1; j < 3; j++) {
+            if (gpio_get_level(pins[j]) == 1) {
+                ESP_LOGE("pincheck", "%s (GPIO%d) and %s (GPIO%d) are touching each other (solder bridge?)",
+                         names[i], pins[i], names[j], pins[j]);
+                problems++;
+            }
+        }
+        gpio_set_level(pins[i], 0);
+    }
+    for (int i = 0; i < 3; i++) gpio_reset_pin(pins[i]);
+
+    if (problems == 0) {
+        ESP_LOGI("pincheck", "I2S pins OK: BCK=GPIO%d LCK=GPIO%d DIN=GPIO%d, no shorts found",
+                 PIN_I2S_BCLK, PIN_I2S_WS, PIN_I2S_DOUT);
+        ESP_LOGI("pincheck", "Still silent? Check: wires go BCK->GPIO%d, LCK->GPIO%d, DIN->GPIO%d (not swapped),",
+                 PIN_I2S_BCLK, PIN_I2S_WS, PIN_I2S_DOUT);
+        ESP_LOGI("pincheck", "DAC SCK->GND, VIN->5V, GND->GND, and the XSMT pad on the back of the DAC set to H.");
+    }
+}
+
 void audio_out_init(void)
 {
+    i2s_pin_check();
     i2s_chan_config_t chan_cfg = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_AUTO, I2S_ROLE_MASTER);
     chan_cfg.dma_desc_num = 4;
     chan_cfg.dma_frame_num = AUDIO_BLOCK_FRAMES;
