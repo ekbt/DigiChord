@@ -99,9 +99,77 @@ static uint8_t scan_column(int c)
     return mask;
 }
 
+#if BUTTON_PROBE
+// Wiring probe: shows which two pins each button really connects.
+// Every column pin is pulled low in turn; every other column and row pin is read.
+// Changes from the idle state are printed. Chords are not played in this mode.
+static void button_probe(void)
+{
+    enum { NP = MATRIX_COLS + MATRIX_ROWS };
+    int pins[NP];
+    for (int c = 0; c < MATRIX_COLS; c++) pins[c] = COL_PINS[c];
+    for (int r = 0; r < MATRIX_ROWS; r++) pins[MATRIX_COLS + r] = ROW_PINS[r];
+
+    // Columns: open-drain with internal pull-up so they can be read too
+    for (int c = 0; c < MATRIX_COLS; c++) {
+        gpio_set_direction(COL_PINS[c], GPIO_MODE_INPUT_OUTPUT_OD);
+        gpio_set_pull_mode(COL_PINS[c], GPIO_PULLUP_ONLY);
+        gpio_set_level(COL_PINS[c], 1);
+    }
+    vTaskDelay(pdMS_TO_TICKS(20));
+
+    ESP_LOGW(TAG, "=== BUTTON WIRING PROBE ===");
+    for (int i = 0; i < NP; i++) {
+        if (gpio_get_level(pins[i]) == 0)
+            ESP_LOGW(TAG, "GPIO%d reads LOW with nothing pressed: %s", pins[i],
+                     i >= MATRIX_COLS ? "missing 10k pull-up to 3V3, or shorted to GND"
+                                      : "shorted to GND");
+    }
+    ESP_LOGW(TAG, "Press ONE button at a time and read what it connects.");
+
+    // link[a] = bitmask of pins that read low while column a is driven low
+    uint32_t idle[MATRIX_COLS] = {0}, last[MATRIX_COLS] = {0};
+    for (int pass = 0; ; pass++) {
+        for (int a = 0; a < MATRIX_COLS; a++) {
+            gpio_set_level(pins[a], 0);
+            esp_rom_delay_us(20);
+            uint32_t m = 0;
+            for (int b = 0; b < NP; b++)
+                if (b != a && gpio_get_level(pins[b]) == 0) m |= 1u << b;
+            gpio_set_level(pins[a], 1);
+            esp_rom_delay_us(20);
+
+            if (pass == 0) {
+                idle[a] = last[a] = m;
+                for (int b = 0; b < NP; b++)
+                    if (m & (1u << b))
+                        ESP_LOGW(TAG, "GPIO%d and GPIO%d are joined with nothing pressed (short, or a button stuck)",
+                                 pins[a], pins[b]);
+                continue;
+            }
+            if (m == last[a]) continue;
+            uint32_t on = m & ~last[a] & ~idle[a];
+            for (int b = 0; b < NP; b++) {
+                if (!(on & (1u << b))) continue;
+                if (b >= MATRIX_COLS)
+                    ESP_LOGI(TAG, "OK: column GPIO%d <-> row GPIO%d", pins[a], pins[b]);
+                else
+                    ESP_LOGW(TAG, "WRONG: column GPIO%d <-> column GPIO%d (this button joins two columns, it needs a row)",
+                             pins[a], pins[b]);
+            }
+            last[a] = m;
+        }
+        vTaskDelay(pdMS_TO_TICKS(30));
+    }
+}
+#endif
+
 void chord_buttons_task(void *arg)
 {
     (void)arg;
+#if BUTTON_PROBE
+    button_probe();
+#endif
     uint8_t stable[MATRIX_COLS]   = {0};   // debounced state
     uint8_t last_raw[MATRIX_COLS] = {0};
     uint8_t same_count[MATRIX_COLS] = {0};
