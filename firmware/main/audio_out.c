@@ -101,6 +101,9 @@ void audio_out_init(void)
             },
         },
     };
+    // 32-bit slots = BCK at 64 x sample rate. With SCK tied to GND the PCM5102A
+    // makes its own clock from BCK, and 64x is the ratio every board accepts.
+    std_cfg.slot_cfg.slot_bit_width = I2S_SLOT_BIT_WIDTH_32BIT;
     ESP_ERROR_CHECK(i2s_channel_init_std_mode(s_tx, &std_cfg));
     ESP_ERROR_CHECK(i2s_channel_enable(s_tx));
 }
