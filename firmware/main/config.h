@@ -28,6 +28,8 @@
 #define TOUCH_THRESHOLD      12     // lower = more sensitive (try 6 if under tape/acrylic)
 #define RELEASE_THRESHOLD    6      // keep at about half of TOUCH_THRESHOLD
 #define STRUM_POLL_MS        5
+#define BUTTON_PLAYS_CHORD   1      // 1 = pressing a chord button strums that chord right away
+#define BUTTON_STRUM_NOTES   4      // how many notes that strum plays (from the bottom of the plate)
 #define STARTUP_CHIME        1      // 1 = play C-E-G at power-on (audio test)
 #define BUTTON_PROBE         0      // 1 = wiring probe, 2 = row monitor (no chords in either)
 #define DEBUG_LOG            1      // 1 = log every button press/release, pad touch and note played

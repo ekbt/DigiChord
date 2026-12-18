@@ -20,6 +20,13 @@ void audio_request_sound(int index)
     s_requested_sound = index;
 }
 
+static volatile uint32_t s_strum_requests = 0;
+
+void audio_request_chord_strum(void)
+{
+    s_strum_requests++;
+}
+
 // Checks the 3 I2S pins before audio starts: shorts to GND, to 3V3/5V, or to
 // each other. It can't see inside the DAC (the DAC never answers), so a muted
 // DAC or two swapped data wires won't show up here.
@@ -140,6 +147,18 @@ void audio_task(void *arg)
             s_requested_sound = -1;
             synth_set_sound(req);
             ESP_LOGI("audio", "sound: %s", synth_sound_name(req));
+        }
+
+        // Chord button pressed: quick upward strum of the new chord
+        static uint32_t strums_seen = 0;
+        static int strum_step = -1, strum_wait = 0;
+        uint32_t sr = s_strum_requests;
+        if (sr != strums_seen) { strums_seen = sr; strum_step = 0; strum_wait = 0; }
+        if (strum_step >= 0 && strum_wait-- <= 0) {
+            int note = chord_pad_note(chord_buttons_current(), strum_step);
+            if (note >= 0) synth_note_on(note);
+            if (++strum_step >= BUTTON_STRUM_NOTES) strum_step = -1;
+            strum_wait = 2;   // about 9 ms between notes
         }
 
         // Every new pad touch = one note of whatever chord is selected now

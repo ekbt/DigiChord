@@ -278,6 +278,9 @@ void chord_buttons_task(void *arg)
             if (newly_pressed) {
                 chord_t chord = {.root = COL_ROOTS[c], .type = chord_type_from_rows(raw)};
                 set_current(chord);
+#if BUTTON_PLAYS_CHORD
+                audio_request_chord_strum();
+#endif
             }
         }
         vTaskDelay(delay_ticks);
